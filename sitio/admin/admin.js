@@ -20,6 +20,8 @@
   let pedidos = [];
   let pqrAbiertas = 0;
   let clientes = null;
+  let bandeja = [];        // pendientes: chats que pasó la asistente, avisos, llamadas
+  let asistente = "Talía";
 
   /* ---------- Servidor ---------- */
   async function api(ruta, opciones = {}) {
@@ -52,7 +54,7 @@
 
   async function cargar() {
     const d = await api("inicio");
-    ETAPAS = d.etapas; pedidos = d.pedidos; pqrAbiertas = d.pqrAbiertas || 0;
+    ETAPAS = d.etapas; pedidos = d.pedidos; pqrAbiertas = d.pqrAbiertas || 0; bandeja = d.bandeja || []; asistente = d.asistente || asistente;
   }
   async function iniciar() {
     try { await cargar(); } catch (e) { if ($("#entrada").hidden) aviso(e.message); return; }
@@ -106,6 +108,7 @@
     const conCosto = delMes.filter((p) => p.co != null);
     const ganancia = conCosto.reduce((s, p) => s + (Number(p.s) || 0) - (Number(p.co) || 0), 0);
     vista(`
+      ${seccionPendientes()}
       <div class="kpis">
         <a class="kpi ${porDespachar.length ? "kpi--alerta" : ""}" href="#pedidos=por_despachar"><strong>${porDespachar.length}</strong><span>Por despachar</span></a>
         <a class="kpi" href="#pedidos=despachado"><strong>${despachados.length}</strong><span>Despachados (confirmar entrega)</span></a>
@@ -127,6 +130,55 @@
       <section class="tarjeta"><h2>Conexiones</h2><div id="conexiones"><button class="btn btn--borde btn--ancho" id="revisar-conexiones">Revisar conexiones (pagos, envíos, calendario…)</button></div></section>
     `);
     $("#revisar-conexiones").onclick = revisarConexiones;
+    activarPendientes();
+  }
+
+  /* ---------- Pendientes (bandeja central) ---------- */
+  const TIPOS_PENDIENTE = {
+    cedido: (x) => `🤝 ${asistente} te pasó a ${x.nombre || "un cliente"}`,
+    freno: (x) => `🛑 ${asistente} se frenó con ${x.nombre || "un cliente"}`,
+    aviso: (x) => `👀 Pendiente: ${x.nombre || "un cliente"}`,
+    solicitud_llamada: (x) => `📞 ${x.nombre || "Un cliente"} pide que lo llames`,
+    llamada: (x) => `🗓 Llamada: ${x.nombre || "cliente"}`,
+  };
+  function ordenPendientes(a, b) {
+    const ll = (x) => x.tipo === "llamada";
+    if (ll(a) !== ll(b)) return ll(a) ? 1 : -1;            // primero los chats y avisos, después las llamadas
+    if (ll(a)) return Date.parse(a.inicio) - Date.parse(b.inicio); // llamadas: la más próxima primero
+    return Date.parse(b.fecha) - Date.parse(a.fecha);
+  }
+  function seccionPendientes() {
+    if (!bandeja.length) return `<section class="tarjeta"><h2>🔔 Pendientes</h2><p class="vacio">Nada pendiente: ${esc(asistente)} está atendiendo sola.</p></section>`;
+    const items = bandeja.slice().sort(ordenPendientes).map((x) => {
+      const num = soloDigitos(x.tel);
+      const titulo = (TIPOS_PENDIENTE[x.tipo] || ((y) => y.nombre || "Pendiente"))(x);
+      const cuando = x.tipo === "llamada" ? `${esc(x.cuando || fechaHora(x.inicio))} (hora de Colombia)` : fechaHora(x.fecha);
+      return `<div class="pendiente pendiente--${esc(x.tipo)}">
+        <span class="pendiente__titulo">${esc(titulo)}</span>
+        <p class="pendiente__dato">${cuando}${x.motivo ? " · " + esc(x.motivo) : ""}</p>
+        ${x.resumen ? `<p class="pendiente__dato">${esc(x.resumen)}</p>` : ""}
+        <div class="pendiente__botones">
+          ${num ? `<a class="btn btn--wa btn--chico" href="https://wa.me/${num}" target="_blank" rel="noopener">WhatsApp</a>` : ""}
+          ${num && (x.tipo === "llamada" || x.tipo === "solicitud_llamada") ? `<a class="btn btn--borde btn--chico" href="tel:+${num}">Llamar</a>` : ""}
+          ${x.cid && (x.tipo === "cedido" || x.tipo === "freno") ? `<button class="btn btn--borde btn--chico" data-pendiente="${esc(x.id)}" data-accion-p="devolver">Devolver a ${esc(asistente)}</button>` : ""}
+          <button class="btn btn--borde btn--chico" data-pendiente="${esc(x.id)}" data-accion-p="resolver">✓ Listo</button>
+        </div>
+      </div>`;
+    }).join("");
+    return `<section class="tarjeta"><h2>🔔 Pendientes (${bandeja.length})</h2><div class="pendientes">${items}</div></section>`;
+  }
+  function activarPendientes() {
+    $$("[data-pendiente]").forEach((b) => {
+      b.onclick = async () => {
+        b.disabled = true;
+        try {
+          await enviar("pendiente", { id: b.dataset.pendiente, accion: b.dataset.accionP });
+          bandeja = bandeja.filter((x) => x.id !== b.dataset.pendiente);
+          aviso(b.dataset.accionP === "devolver" ? `${asistente} vuelve a atender ese chat` : "Listo");
+          if (ruta().k === "hoy") vistaHoy();
+        } catch (e) { b.disabled = false; aviso(e.message, 4000); }
+      };
+    });
   }
   const NOMBRES_CONEXION = { mercadoPago: "Mercado Pago", paypal: "PayPal", envia: "Envia (cotizaciones)", telegram: "Telegram (avisos)", googleCalendar: "Google Calendar (agenda)", vozIA: "Notas de voz (IA)", turnstile: "Turnstile (anti-robots)", correo: "Correo al cliente" };
   async function revisarConexiones() {
@@ -168,6 +220,7 @@
   }
 
   /* ---------- Un pedido ---------- */
+  const resultadoGuia = {}; // resultado del aviso por WhatsApp al despachar, para mostrarlo una vez
   async function vistaPedido(id) {
     titulo(`Pedido ${corto(id)}`);
     vista(`<p class="vacio">Cargando…</p>`);
@@ -176,7 +229,8 @@
     const p = d.pedido, c = p.cliente || {};
     const cel = soloDigitos(c.celular);
     const nombre1 = String(c.nombre || "").split(" ")[0];
-    const textoGuia = p.guia ? `Hola ${nombre1}, tu pedido ${p.id} de Ingeniero Espuelístico ya fue despachado${p.transportadoraGuia || (p.envio && p.envio.transportadora) ? " por " + (p.transportadoraGuia || p.envio.transportadora) : ""}. Número de guía: ${p.guia}. ¡Gracias por tu compra!` : "";
+    const textoGuia = p.guia ? `Hola${nombre1 ? " " + nombre1 : ""}, su pedido ${p.id} de Ingeniero Espuelístico ya fue despachado${p.transportadoraGuia || (p.envio && p.envio.transportadora) ? " por " + (p.transportadoraGuia || p.envio.transportadora) : ""}. Número de guía: *${p.guia}*. ¡Gracias por su compra!` : "";
+    const resultadoWA = resultadoGuia[p.id]; delete resultadoGuia[p.id];
     const ganancia = p.costo != null ? (Number(p.subtotal) || 0) - Number(p.costo) : null;
     const pagosHtml = (p.pagos || []).length ? `<ul class="linea-tiempo">${p.pagos.map((x) => `<li><b>${esc(x.estado)}</b> · ${dineroP(p, x.monto)} · ${esc(x.medio || "")}${x.manual ? " (a mano)" : ""}${x.prueba ? " · PRUEBA" : ""}<small>${fechaHora(x.fecha)} · ${esc(x.id)}${x.detalle && x.estado !== "approved" ? " · " + esc(x.detalle) : ""}</small></li>`).join("")}</ul>` : `<p class="vacio">Sin pagos registrados.</p>`;
     const botonesEtapa = {
@@ -196,6 +250,8 @@
         <div id="zona-despacho" hidden class="formulario">
           <label>Número de guía<input id="campo-guia" inputmode="numeric" autocomplete="off" value="${esc(p.guia || "")}"></label>
           <label>Transportadora<input id="campo-transportadora" value="${esc(p.transportadoraGuia || (p.envio && p.envio.transportadora) || "Interrapidísimo")}"></label>
+          <label class="interruptor">Mandarle la guía al cliente por WhatsApp<input type="checkbox" id="campo-avisar" checked></label>
+          <p class="ayuda">Sale sola si el cliente escribió en las últimas 24 horas (regla de WhatsApp). Si no, te dejo el botón para mandarla tú.</p>
           <button class="btn btn--azul btn--ancho" data-accion="guardar-despacho">Guardar como despachado</button>
         </div>
         <div id="zona-pago" hidden class="formulario">
@@ -203,6 +259,7 @@
           <label>Medio<select id="campo-pago-medio"><option>Transferencia</option><option>Nequi</option><option>Daviplata</option><option>Efectivo</option><option>Bancolombia</option><option>PayPal</option><option>Western Union</option></select></label></div>
           <button class="btn btn--verde btn--ancho" data-accion="guardar-pago">Guardar pago</button>
         </div>
+        ${resultadoWA ? `<p class="resultado-wa ${resultadoWA.enviado ? "" : "resultado-wa--falla"}">${resultadoWA.enviado ? "✅ La guía le llegó al cliente por WhatsApp." : "⚠️ No se mandó sola: " + esc(resultadoWA.motivo) + " Mándala con el botón verde."}</p>` : ""}
         ${textoGuia ? `<a class="btn btn--wa btn--ancho" href="https://wa.me/${cel}?text=${encodeURIComponent(textoGuia)}" target="_blank" rel="noopener">Enviar la guía al cliente por WhatsApp</a>` : ""}
       </section>
 
@@ -251,7 +308,11 @@
       </section>
     `);
     const guardar = async (cambios, mensaje) => {
-      try { await enviar("pedido", { id: p.id, cambios }); await cargar(); aviso(mensaje); vistaPedido(p.id); }
+      try {
+        const r = await enviar("pedido", { id: p.id, cambios });
+        if (r.whatsapp) resultadoGuia[p.id] = r.whatsapp;
+        await cargar(); aviso(r.whatsapp ? (r.whatsapp.enviado ? "Despachado y guía enviada por WhatsApp" : "Despachado. La guía no salió sola: mira el aviso del pedido") : mensaje, 3500); vistaPedido(p.id);
+      }
       catch (e) { aviso(e.message, 4000); }
     };
     $("#vista").onclick = (e) => {
@@ -261,7 +322,7 @@
       const a = b.dataset.accion;
       if (a === "despachar") { $("#zona-despacho").hidden = false; $("#campo-guia").focus(); }
       if (a === "pago") { $("#zona-pago").hidden = false; $("#campo-pago-monto").focus(); }
-      if (a === "guardar-despacho") guardar({ etapa: "despachado", guia: $("#campo-guia").value, transportadoraGuia: $("#campo-transportadora").value }, "Marcado como despachado");
+      if (a === "guardar-despacho") guardar({ etapa: "despachado", guia: $("#campo-guia").value, transportadoraGuia: $("#campo-transportadora").value, avisarCliente: $("#campo-avisar").checked }, "Marcado como despachado");
       if (a === "guardar-pago") guardar({ pago: { monto: soloDigitos($("#campo-pago-monto").value), medio: $("#campo-pago-medio").value } }, "Pago registrado");
       if (a === "guardar-costo") guardar({ costo: soloDigitos($("#campo-costo").value) }, "Costo guardado");
       if (a === "guardar-nota" && $("#campo-nota").value.trim()) guardar({ nota: $("#campo-nota").value }, "Nota guardada");
@@ -495,7 +556,9 @@
         const malas = r.resultados.filter((x) => !x.ok);
         await cargar(); clientes = null;
         cerrarVoz();
-        aviso(malas.length ? `Guardé ${r.resultados.length - malas.length}; ${malas.length} con error: ${malas[0].error}` : `Listo: ${r.resultados.length} ${r.resultados.length === 1 ? "cambio guardado" : "cambios guardados"}`, 4000);
+        r.resultados.filter((x) => x.ok && x.whatsapp && x.pedido).forEach((x) => { resultadoGuia[x.pedido] = x.whatsapp; });
+        const sinWA = r.resultados.filter((x) => x.whatsapp && !x.whatsapp.enviado).length;
+        aviso(malas.length ? `Guardé ${r.resultados.length - malas.length}; ${malas.length} con error: ${malas[0].error}` : `Listo: ${r.resultados.length} ${r.resultados.length === 1 ? "cambio guardado" : "cambios guardados"}${sinWA ? ` · ${sinWA} guía(s) no salieron solas por WhatsApp` : ""}`, 4500);
         const unico = r.resultados.length === 1 && r.resultados[0].pedido;
         if (unico) location.hash = `pedido=${encodeURIComponent(unico)}`; else pintar();
       } catch (e) { b.disabled = false; b.textContent = "Confirmar y guardar"; aviso(e.message, 4000); }

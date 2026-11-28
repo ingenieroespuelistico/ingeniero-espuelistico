@@ -39,7 +39,7 @@ const MAX_RESPUESTAS_HORA = 20;     // freno de gasto por chat
 const HISTORIAL = 30;               // mensajes de contexto
 const DIA = 86400;
 const AUTOMATICO_MS = 4000;
-const nombreAgente = (env) => String((env && env.AGENTE_NOMBRE) || "").trim().slice(0, 30) || "Talía"; // variable AGENTE_NOMBRE en Cloudflare          // un mensaje del celular que sale antes de esto tras el cliente es automático (bienvenida/ausencia)
+export const nombreAgente = (env) => String((env && env.AGENTE_NOMBRE) || "").trim().slice(0, 30) || "Talía"; // variable AGENTE_NOMBRE en Cloudflare          // un mensaje del celular que sale antes de esto tras el cliente es automático (bienvenida/ausencia)
 
 let H = null; // herramientas de la tienda (Tienda, fleteColombia, fleteDHL, tasaDolar, telegram), las conecta index.js
 export function conectarAgente(herramientas) { H = herramientas; }
@@ -196,6 +196,18 @@ export class ConversacionWA {
         detalle: registro,
       }), { headers: { "content-type": "application/json" } });
     }
+    if (ruta.startsWith("/central/")) return this.central(ruta.slice(9), request);
+    if (ruta === "/enviar") { // lo usa la app de pedidos (con sesión): mensaje del negocio que NO cuenta como "Alexander tomó el chat"
+      const b = await request.json().catch(() => ({}));
+      const texto = String(b.texto || "").trim().slice(0, 1500);
+      if (!texto || !b.cid) return new Response(JSON.stringify({ ok: false, error: "Faltan datos" }), { headers: { "content-type": "application/json" } });
+      await s.put("enviandoHasta", Date.now() + 120e3);
+      try {
+        const mid = await enviarZernio(this.env, b.cid, b.cuenta, { message: texto });
+        await s.put("mios", [...((await s.get("mios")) || []), mid].filter(Boolean).slice(-60));
+        return new Response(JSON.stringify({ ok: true, id: mid }), { headers: { "content-type": "application/json" } });
+      } catch (e) { return new Response(JSON.stringify({ ok: false, error: String((e && e.message) || e).slice(0, 160) }), { headers: { "content-type": "application/json" } }); }
+    }
     if (ruta === "/liberar") { // lo pide el diagnóstico (con clave): el agente vuelve a responder en este chat
       await s.delete("humanoHasta"); await s.delete("pendiente"); await s.deleteAlarm();
       await s.put("ignorarHumanoAntes", Date.now());
@@ -211,6 +223,44 @@ export class ConversacionWA {
     if (ev.event === "message.sent") await this.saliente(ev);
     else if (ev.event === "message.received") await this.entrante(ev);
     return ok();
+  }
+
+  // Registro central (Durable Object "__central__"): bandeja de pendientes y directorio celular → chat
+  async central(accion, request) {
+    const s = this.state.storage, d = await request.json().catch(() => ({}));
+    const J = (x) => new Response(JSON.stringify(x), { headers: { "content-type": "application/json" } });
+    const txt = (v, n) => String(v ?? "").replace(/[\u0000-\u001f<>]/g, " ").trim().slice(0, n);
+    const digitos = (v) => String(v || "").replace(/\D/g, "");
+    if (accion === "directorio") {
+      if (!digitos(d.tel) || !d.cid) return J({ ok: false });
+      await s.put("dir:" + digitos(d.tel), { cid: txt(d.cid, 80), cuenta: txt(d.cuenta, 80), nombre: txt(d.nombre, 80), t: Number(d.t) || Date.now() });
+      return J({ ok: true });
+    }
+    if (accion === "buscar") return J({ ok: true, entrada: digitos(d.tel) ? (await s.get("dir:" + digitos(d.tel))) || null : null });
+    const bandeja = (await s.get("bandeja")) || [], ahora = Date.now();
+    if (accion === "agregar") {
+      const it = { tipo: txt(d.tipo, 30), cid: txt(d.cid, 80), tel: digitos(d.tel).slice(0, 15), nombre: txt(d.nombre, 80), motivo: txt(d.motivo, 200), resumen: txt(d.resumen, 300),
+        ...(d.eventoId ? { eventoId: txt(d.eventoId, 120), inicio: txt(d.inicio, 40), cuando: txt(d.cuando, 80) } : {}) };
+      // Una llamada por cita; los demás, uno abierto por chat y tipo (se actualiza en vez de repetirse)
+      const igual = bandeja.find((x) => x.abierto && (it.eventoId ? x.eventoId === it.eventoId : x.tipo === it.tipo && ((it.cid && x.cid === it.cid) || (it.tel && x.tel === it.tel))));
+      if (igual) Object.assign(igual, Object.fromEntries(Object.entries(it).filter(([, v]) => v)), { fecha: new Date(ahora).toISOString() });
+      else bandeja.unshift({ id: ahora.toString(36) + Math.random().toString(36).slice(2, 6), fecha: new Date(ahora).toISOString(), abierto: true, ...it });
+      await s.put("bandeja", bandeja.slice(0, 300));
+      return J({ ok: true });
+    }
+    if (accion === "cerrar") {
+      let n = 0;
+      for (const x of bandeja) if (x.abierto && ((d.id && x.id === d.id) || (d.eventoId && x.eventoId === d.eventoId))) { x.abierto = false; x.cerrado = new Date(ahora).toISOString(); x.como = txt(d.como, 40) || "resuelto"; n++; }
+      if (n) await s.put("bandeja", bandeja);
+      return J({ ok: true, cerrados: n });
+    }
+    if (accion === "listar") {
+      let cambio = false; // las llamadas que ya pasaron hace más de 2 h salen solas de la bandeja
+      for (const x of bandeja) if (x.abierto && x.tipo === "llamada" && Date.parse(x.inicio) < ahora - 2 * 3600e3) { x.abierto = false; x.como = "ya pasó"; cambio = true; }
+      if (cambio) await s.put("bandeja", bandeja);
+      return J({ ok: true, items: bandeja.filter((x) => x.abierto) });
+    }
+    return J({ ok: false, error: "acción desconocida" });
   }
 
   // Un mensaje salió del número del negocio: ¿lo mandó el agente o Alexander?
@@ -237,6 +287,8 @@ export class ConversacionWA {
     const cid = m.conversationId || conv.id;
     const s = this.state.storage;
     await s.put("ultimoEntrante", tiempoDe(m) || Date.now());
+    await central(env, "directorio", { tel: telefonoDe(m, conv), cid, cuenta: (ev.account || {}).accountId || env.ZERNIO_ACCOUNT_ID || (ev.account || {}).id,
+      nombre: (m.sender || {}).name || conv.participantName || "", t: tiempoDe(m) || Date.now() });
     if (lista(env.AGENTE_EXCLUIDOS).includes(cid)) return anotar(env, { ...resumenEv(ev), decision: "ignorado: conversación excluida" });
     const marca = md === "prueba" ? { prueba: true, cid } : {};
     if (md === "prueba" && !esDePrueba(env, m, conv)) {
@@ -280,6 +332,7 @@ async function atender(ev, env, s) {
   if (n >= MAX_RESPUESTAS_HORA) {
     await s.put("humanoHasta", Date.now() + HUMANO_HORAS * 3600e3);
     await anotar(env, { ...resumenEv(ev), decision: "freno: demasiadas respuestas en una hora, pasa a Alexander" });
+    await central(env, "agregar", { tipo: "freno", cid, tel, nombre, motivo: "muchas respuestas en una hora en este chat" });
     return avisarTelegram(env, ev, "🛑 <b>Freno del agente</b>: muchas respuestas en una hora en este chat, atiéndelo tú", "");
   }
 
@@ -347,6 +400,7 @@ async function atender(ev, env, s) {
     await s.put("contador", { hora, n: n + 1 });
     await s.put("humanoHasta", Date.now() + HUMANO_HORAS * 3600e3);
     await avisarTelegram(env, ev, "🎙️ <b>Audio que el agente no pudo escuchar</b>, atiéndelo tú", "audio sin transcribir", "", textoCesion);
+    await central(env, "agregar", { tipo: "cedido", cid, tel, nombre, motivo: "audio que no se pudo escuchar" });
     return anotar(env, { ...resumenEv(ev), ...marca, decision: "cedió a Alexander: audio que no se pudo escuchar", herramientas: herramientas.slice(0, 8) });
   }
 
@@ -358,6 +412,7 @@ async function atender(ev, env, s) {
   const fotosMsg = (await s.get("fotosMsg")) || {}; // id del mensaje de WhatsApp → producto de la foto
   const nombreProd = (id) => (H.Tienda.PRODUCTOS.find((p) => p.id === id) || {}).nombre || id;
   const fotosTexto = Object.entries(fotosYa).map(([id, t]) => `${nombreProd(id)} (id ${id}, ${horaCO(t)})`).join("; ");
+  const susPedidos = await pedidosDelCliente(env, tel).catch(() => []);
   const sistema = `${CONOCIMIENTO.replaceAll("{NOMBRE}", N)}
 
 DATOS DE LA TIENDA (hoy)
@@ -370,6 +425,7 @@ Hora actual en Colombia: ${horaCO(ahora)} (${enHorario(ahora) ? "dentro" : "FUER
 - Primera respuesta tuya en este chat: ${primera ? "sí (preséntate)" : "no"}
 - Llamada agendada con Alexander: ${(() => { const e = perfilAntes.llamadaEvento; return e && Date.parse(e.inicio) > Date.now() - 15 * 60000 ? `${e.cuando} (si quiere cambiarla: horarios_llamada y agendar_llamada con la nueva hora, se mueve la misma cita; si ya no la quiere: cancelar_llamada)` : "ninguna"; })()}
 - Fotos ya enviadas en este chat: ${fotosTexto || "ninguna"}
+- Pedidos de este cliente (buscados por su número de WhatsApp): ${susPedidos.length ? "\n" + susPedidos.map((x) => "  • " + x).join("\n") : "ninguno registrado con este número"}
 ${campana ? `- Llegó por el anuncio: ${campana}\n` : ""}${audiosFallidos ? `- OJO: ${audiosFallidos} audio(s) del cliente no se pudieron transcribir.\n` : ""}
 HISTORIAL (lo más antiguo arriba; NEGOCIO incluye mensajes de Alexander y del asistente)
 ${hist.slice(-HISTORIAL).map((x) => lineaHistorial(x, { fotosMsg, porId: new Map(hist.filter((y) => y.id).map((y) => [y.id, y])) })).join("\n")}
@@ -377,7 +433,7 @@ ${hist.slice(-HISTORIAL).map((x) => lineaHistorial(x, { fotosMsg, porId: new Map
 Responde al último turno del cliente. Usa las herramientas para cualquier precio o envío y termina SIEMPRE con la herramienta responder.`;
 
   const llamadaActual = perfilAntes.llamadaEvento && Date.parse(perfilAntes.llamadaEvento.inicio) > Date.now() - 15 * 60000 ? perfilAntes.llamadaEvento : null;
-  const ctxH = { pais: pais.iso, paisNombre: pais.nombre, tel, nombreWA: nombre, registro: herramientas, llamadaActual };
+  const ctxH = { pais: pais.iso, paisNombre: pais.nombre, tel, cid, nombreWA: nombre, registro: herramientas, llamadaActual };
   const decision = await pensar(env, sistema, pedido, ctxH);
 
   // Enviar
@@ -407,8 +463,10 @@ Responde al último turno del cliente. Usa las herramientas para cualquier preci
   if (decision.ceder) {
     await s.put("humanoHasta", Date.now() + HUMANO_HORAS * 3600e3);
     await avisarTelegram(env, ev, "🤝 <b>Te paso un cliente de WhatsApp</b>", decision.motivo_cesion, decision.resumen, texto);
+    await central(env, "agregar", { tipo: "cedido", cid, tel, nombre, motivo: decision.motivo_cesion, resumen: decision.resumen });
   } else if (decision.avisar) {
     await avisarTelegram(env, ev, "👀 <b>Pendiente de este cliente</b> (el agente sigue atendiendo)", decision.motivo_aviso, decision.resumen, texto);
+    await central(env, "agregar", { tipo: "aviso", cid, tel, nombre, motivo: decision.motivo_aviso, resumen: decision.resumen });
   }
 
   await anotar(env, { ...resumenEv(ev), decision: `respondió (${enviados.filter(Boolean).length} mensaje(s))${decision.ceder ? ", cedió a Alexander: " + (decision.motivo_cesion || "") : ""}${decision.avisar ? ", avisó a Alexander" : ""}`,
@@ -884,6 +942,42 @@ export async function ejecutar(nombre, inp, env, ctx = {}) {
   return { ok: false, error: "Herramienta desconocida" };
 }
 
+/* ---------------- Registro central, envíos desde la app y pedidos del cliente ---------------- */
+export async function central(env, accion, datos = {}) {
+  if (!env.CONVERSACIONES_WA) return { ok: false };
+  try {
+    const r = await env.CONVERSACIONES_WA.get(env.CONVERSACIONES_WA.idFromName("__central__"))
+      .fetch(`https://agente/central/${accion}`, { method: "POST", body: JSON.stringify(datos), headers: { "content-type": "application/json" } });
+    return await r.json();
+  } catch (e) { console.log("central", e && e.message); return { ok: false }; }
+}
+// Mensaje del negocio desde la app (por ejemplo, la guía): pasa por el chat para que la asistente no lo tome como "Alexander escribió"
+export async function enviarDesdeApp(env, cid, cuenta, texto) {
+  if (!env.CONVERSACIONES_WA || !env.ZERNIO_API_KEY) return { ok: false, error: "WhatsApp no está conectado" };
+  const r = await env.CONVERSACIONES_WA.get(env.CONVERSACIONES_WA.idFromName(cid))
+    .fetch("https://agente/enviar", { method: "POST", body: JSON.stringify({ cid, cuenta: cuenta || env.ZERNIO_ACCOUNT_ID, texto }), headers: { "content-type": "application/json" } });
+  return r.json();
+}
+// Devuelve el chat a la asistente (lo pide la app desde la bandeja)
+export async function liberarChat(env, cid) {
+  if (!env.CONVERSACIONES_WA || !cid) return;
+  await env.CONVERSACIONES_WA.get(env.CONVERSACIONES_WA.idFromName(cid)).fetch("https://agente/liberar");
+}
+// Últimos pedidos pagados de este número (ficha del cliente → pedidos), para responder "¿ya despacharon?"
+async function pedidosDelCliente(env, tel) {
+  if (!H.leerCliente || !H.leerPedido || !tel) return [];
+  const c = await H.leerCliente(env, "+" + String(tel).replace(/\D/g, ""));
+  if (!c || !(c.pedidos || []).length) return [];
+  const lista = (await Promise.all(c.pedidos.slice(0, 3).map((id) => H.leerPedido(env, id).catch(() => null)))).filter(Boolean);
+  const dia = (iso) => (iso ? horaCO(Date.parse(iso)).slice(0, 10) : "");
+  return lista.map((p) => [
+    `${p.id} del ${dia(p.fecha)}`, (H.ETAPAS && H.ETAPAS[p.etapa]) || p.etapa,
+    (p.productos || []).slice(0, 3).join("; ").slice(0, 160),
+    p.guia ? `guía ${p.guia}${p.transportadoraGuia ? " (" + p.transportadoraGuia + ")" : ""}` : "sin guía todavía",
+    p.despachadoEn ? `despachado el ${dia(p.despachadoEn)}` : "", p.entregadoEn ? `entregado el ${dia(p.entregadoEn)}` : "",
+  ].filter(Boolean).join(" · "));
+}
+
 /* ---------------- Llamadas con Alexander ---------------- */
 // Toda reserva, cambio o cancelación pasa por un solo Durable Object ("__agenda__"), que las atiende en fila
 export async function agendaEnOrden(env, accion, datos) {
@@ -937,7 +1031,7 @@ async function llamada(nombre, inp, env, ctx, reg) {
     const mover = Boolean(actual && actual.id);
     const r = await agendaEnOrden(env, mover ? "mover" : "reservar", mover
       ? { eventoId: actual.id, nombre: cliente, pais: ctx.paisNombre || "", celular, dia: String(inp.dia), hora: minutos, cuandoAntes: actual.cuando, origen: `WhatsApp (${N})` }
-      : { nombre: cliente, pais: ctx.paisNombre || "", celular, dia: String(inp.dia), hora: minutos, productos: [], nota: tema, origen: `WhatsApp (agendada por ${N})` })
+      : { nombre: cliente, pais: ctx.paisNombre || "", celular, dia: String(inp.dia), hora: minutos, productos: [], nota: tema, origen: `WhatsApp (agendada por ${N})`, cid: ctx.cid })
       .catch((e) => ({ ok: false, estado: 502, error: String((e && e.message) || e).slice(0, 120) }));
     if (r.ok) {
       ctx.llamada = r.cuando; ctx.llamadaEvento = { id: r.eventoId || (actual && actual.id) || "", inicio: r.inicio, cuando: r.cuando };
@@ -966,6 +1060,7 @@ async function llamada(nombre, inp, env, ctx, reg) {
   ].filter(Boolean).join("\n")).catch(() => false);
   if (!enviado) { reg("FALLA no se pudo avisar por Telegram"); return { ok: false, error: "No pude agendar ahora: ofrécele pasarle el chat a Alexander." }; }
   ctx.llamada = "pendiente de confirmar: " + pref; reg(`solicitud enviada (${pref})`);
+  await central(env, "agregar", { tipo: "solicitud_llamada", cid: ctx.cid, tel, nombre: cliente, motivo: pref, resumen: tema });
   return { ok: true, confirmada: false, nota: "Dile que ya le pasaste la solicitud a Alexander y que él lo llama en ese horario o le confirma la hora por aquí." };
 }
 
