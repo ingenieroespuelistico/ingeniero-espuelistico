@@ -162,8 +162,22 @@ export async function atenderWhatsApp(request, env) {
 export class ConversacionWA {
   constructor(state, env) { this.state = state; this.env = env; }
 
+  // Las citas se agendan de a una (página web y agente): así dos clientes nunca quedan en el mismo horario
+  enOrden(tarea) {
+    const p = (this.cola || Promise.resolve()).then(tarea);
+    this.cola = p.catch(() => {});
+    return p.catch((e) => ({ ok: false, estado: 502, error: String((e && e.message) || e).slice(0, 120) }));
+  }
+
   async fetch(request) {
     const ruta = new URL(request.url).pathname, s = this.state.storage;
+    if (ruta.startsWith("/agenda/")) {
+      const fn = { reservar: H.reservarLlamada, mover: H.moverLlamada, cancelar: H.cancelarLlamada }[ruta.slice(8)];
+      if (!fn) return new Response("{}", { status: 404 });
+      const datos = await request.json().catch(() => ({}));
+      const r = await this.enOrden(() => fn(datos, this.env));
+      return new Response(JSON.stringify(r), { headers: { "content-type": "application/json" } });
+    }
     if (ruta === "/diag/anotar") {
       const l = (await s.get("diag")) || [];
       l.push(await request.json().catch(() => ({})));
@@ -354,6 +368,7 @@ Hora actual en Colombia: ${horaCO(ahora)} (${enHorario(ahora) ? "dentro" : "FUER
 - País por el número: ${pais.nombre}
 - ¿Ya había escrito antes?: ${previo ? "sí, tiene historial con el negocio" : "no, parece cliente nuevo"}
 - Primera respuesta tuya en este chat: ${primera ? "sí (preséntate)" : "no"}
+- Llamada agendada con Alexander: ${(() => { const e = perfilAntes.llamadaEvento; return e && Date.parse(e.inicio) > Date.now() - 15 * 60000 ? `${e.cuando} (si quiere cambiarla: horarios_llamada y agendar_llamada con la nueva hora, se mueve la misma cita; si ya no la quiere: cancelar_llamada)` : "ninguna"; })()}
 - Fotos ya enviadas en este chat: ${fotosTexto || "ninguna"}
 ${campana ? `- Llegó por el anuncio: ${campana}\n` : ""}${audiosFallidos ? `- OJO: ${audiosFallidos} audio(s) del cliente no se pudieron transcribir.\n` : ""}
 HISTORIAL (lo más antiguo arriba; NEGOCIO incluye mensajes de Alexander y del asistente)
@@ -361,7 +376,8 @@ ${hist.slice(-HISTORIAL).map((x) => lineaHistorial(x, { fotosMsg, porId: new Map
 
 Responde al último turno del cliente. Usa las herramientas para cualquier precio o envío y termina SIEMPRE con la herramienta responder.`;
 
-  const ctxH = { pais: pais.iso, paisNombre: pais.nombre, tel, nombreWA: nombre, registro: herramientas };
+  const llamadaActual = perfilAntes.llamadaEvento && Date.parse(perfilAntes.llamadaEvento.inicio) > Date.now() - 15 * 60000 ? perfilAntes.llamadaEvento : null;
+  const ctxH = { pais: pais.iso, paisNombre: pais.nombre, tel, nombreWA: nombre, registro: herramientas, llamadaActual };
   const decision = await pensar(env, sistema, pedido, ctxH);
 
   // Enviar
@@ -407,6 +423,8 @@ Responde al último turno del cliente. Usa las herramientas para cualquier preci
       anuncio: campana || antes.anuncio || "", resumen: decision.resumen || antes.resumen || "",
       cesiones: (antes.cesiones || 0) + (decision.ceder ? 1 : 0), respuestasAgente: (antes.respuestasAgente || 0) + 1,
       ...(ctxH.llamada ? { llamada: ctxH.llamada } : {}),
+      ...(ctxH.llamadaCancelada ? { llamada: "cancelada" } : {}),
+      ...(ctxH.llamadaEvento !== undefined ? { llamadaEvento: ctxH.llamadaEvento } : {}),
     }));
   }
 }
@@ -662,13 +680,15 @@ const HERRAMIENTAS = [
     input_schema: { type: "object", properties: {
       franja: { type: "string", enum: ["manana", "tarde"], description: "Solo si el cliente pidió en la mañana o en la tarde" },
       desde: { type: "string", description: "Fecha AAAA-MM-DD desde la que se busca, solo si el cliente pidió un día" } } } },
-  { name: "agendar_llamada", description: "Agenda la llamada con Alexander y le avisa. Con la agenda activa manda dia y minutos de un horario de horarios_llamada; si la agenda no está activa, manda preferencia.",
+  { name: "agendar_llamada", description: "Agenda la llamada con Alexander y le avisa. Con la agenda activa manda dia y minutos de un horario de horarios_llamada; si la agenda no está activa, manda preferencia. Si el cliente YA tiene una llamada agendada (aparece en CLIENTE), esta misma herramienta la CAMBIA de horario: se mueve la misma cita, no se crea otra.",
     input_schema: { type: "object", required: ["nombre"], properties: {
       nombre: { type: "string", description: "Nombre del cliente" },
       dia: { type: "string", description: "AAAA-MM-DD, tal como lo dio horarios_llamada" },
       minutos: { type: "integer", description: "Minutos desde la medianoche, tal como los dio horarios_llamada" },
       preferencia: { type: "string", description: "Solo si la agenda no está activa: día y hora que pidió el cliente" },
       tema: { type: "string", description: "Una línea: de qué quiere hablar el cliente" } } } },
+  { name: "cancelar_llamada", description: "Cancela la llamada que el cliente ya tiene agendada (se borra del calendario y se le avisa a Alexander). Úsala solo si el cliente dice que ya no quiere la llamada.",
+    input_schema: { type: "object", properties: { motivo: { type: "string", description: "Una línea, si el cliente dijo por qué" } } } },
   { name: "responder", description: "Respuesta final para el cliente. Llámala siempre al terminar.",
     input_schema: { type: "object", required: ["mensaje", "ceder", "avisar", "resumen"], properties: {
       mensaje: { type: "string", description: "Un solo mensaje de WhatsApp para el cliente: máximo 8 líneas cortas; opciones y precios en lista con \"- \"" },
@@ -792,7 +812,7 @@ function completarParaEnvio(entrada) {
 export async function ejecutar(nombre, inp, env, ctx = {}) {
   const T = H.Tienda, C = T.Calculo;
   const reg = (txt) => { if (ctx.registro) ctx.registro.push(`${nombre}: ${txt}`); };
-  if (nombre === "horarios_llamada" || nombre === "agendar_llamada") return llamada(nombre, inp, env, ctx, reg);
+  if (nombre === "horarios_llamada" || nombre === "agendar_llamada" || nombre === "cancelar_llamada") return llamada(nombre, inp, env, ctx, reg);
   const esEnvio = nombre === "cotizar_envio_colombia" || nombre === "cotizar_envio_internacional";
   const base = esEnvio ? completarParaEnvio(inp.lineas) : { lineas: inp.lineas, supuesto: "" };
   const estimado = base.supuesto ? { estimado: `Valor estimado con ${base.supuesto}: dilo como "desde" y aclara que el valor final depende del pedido.` } : {};
@@ -865,6 +885,16 @@ export async function ejecutar(nombre, inp, env, ctx = {}) {
 }
 
 /* ---------------- Llamadas con Alexander ---------------- */
+// Toda reserva, cambio o cancelación pasa por un solo Durable Object ("__agenda__"), que las atiende en fila
+export async function agendaEnOrden(env, accion, datos) {
+  if (!env.CONVERSACIONES_WA) {
+    const fn = { reservar: H.reservarLlamada, mover: H.moverLlamada, cancelar: H.cancelarLlamada }[accion];
+    return fn ? fn(datos, env) : { ok: false, error: "acción desconocida" };
+  }
+  const r = await env.CONVERSACIONES_WA.get(env.CONVERSACIONES_WA.idFromName("__agenda__"))
+    .fetch(`https://agente/agenda/${accion}`, { method: "POST", body: JSON.stringify(datos), headers: { "content-type": "application/json" } });
+  return r.json();
+}
 const hora12 = (hhmm) => { const [h, m] = String(hhmm).split(":").map(Number); return `${((h + 11) % 12) + 1}:${String(m).padStart(2, "0")} ${h < 12 ? "a. m." : "p. m."}`; };
 function horarioLlamadas() {
   const A = (H && H.Tienda.AGENDA) || null;
@@ -878,12 +908,22 @@ async function llamada(nombre, inp, env, ctx, reg) {
   if (nombre === "horarios_llamada") {
     if (!H.horariosLlamada) { reg("agenda no conectada"); return sinAgenda; }
     try {
-      const r = await H.horariosLlamada(env, { franja: ["manana", "tarde"].includes(inp.franja) ? inp.franja : "", desde: String(inp.desde || ""), max: 6 });
+      const r = await H.horariosLlamada(env, { franja: ["manana", "tarde"].includes(inp.franja) ? inp.franja : "", desde: String(inp.desde || ""), max: 6, fresco: true });
       if (!r.activa) { reg("agenda no activa (falta GOOGLE_CUENTA_SERVICIO)"); return sinAgenda; }
       reg(`ok (${r.libres.length} horarios)`);
       if (!r.libres.length) return { ok: true, agenda_activa: true, horarios: [], que_hacer: "No hay horarios libres pronto: ofrécele pasarle el chat a Alexander." };
       return { ok: true, agenda_activa: true, horarios: r.libres, nota: "Ofrece máximo 3, en hora de Colombia. Para agendar manda dia y minutos tal cual." };
     } catch (e) { reg("FALLA " + String((e && e.message) || e).slice(0, 120)); return sinAgenda; }
+  }
+
+  const actual = ctx.llamadaActual; // { id, inicio, cuando } si el cliente ya tiene una cita
+  if (nombre === "cancelar_llamada") {
+    if (!actual || !actual.id) { reg("no hay llamada para cancelar"); return { ok: false, error: "Este cliente no tiene una llamada agendada en el calendario." }; }
+    const r = await agendaEnOrden(env, "cancelar", { eventoId: actual.id, nombre: String(ctx.nombreWA || "cliente").slice(0, 80), celular: "+" + String(ctx.tel || "").replace(/\D/g, ""), cuando: actual.cuando, motivo: String(inp.motivo || "").slice(0, 160), origen: `WhatsApp (${nombreAgente(env)})` })
+      .catch((e) => ({ ok: false, error: String((e && e.message) || e).slice(0, 120) }));
+    if (!r.ok) { reg(`FALLA ${r.error}`); return { ok: false, error: "No pude cancelar la llamada ahora: dile que Alexander la cancela y marca avisar = true." }; }
+    ctx.llamadaEvento = null; ctx.llamadaCancelada = true; reg(`cancelada (${actual.cuando})`);
+    return { ok: true, cancelada: true, era: actual.cuando, nota: "Confírmale que la llamada quedó cancelada." };
   }
 
   // agendar_llamada
@@ -894,12 +934,21 @@ async function llamada(nombre, inp, env, ctx, reg) {
   const celular = "+" + tel, tema = String(inp.tema || "").trim().slice(0, 200), N = nombreAgente(env);
   const minutos = Number(inp.minutos);
   if (/^\d{4}-\d{2}-\d{2}$/.test(String(inp.dia || "")) && Number.isInteger(minutos) && H.reservarLlamada) {
-    const r = await H.reservarLlamada({ nombre: cliente, pais: ctx.paisNombre || "", celular, dia: String(inp.dia), hora: minutos, productos: [], nota: tema, origen: `WhatsApp (agendada por ${N})` }, env)
+    const mover = Boolean(actual && actual.id);
+    const r = await agendaEnOrden(env, mover ? "mover" : "reservar", mover
+      ? { eventoId: actual.id, nombre: cliente, pais: ctx.paisNombre || "", celular, dia: String(inp.dia), hora: minutos, cuandoAntes: actual.cuando, origen: `WhatsApp (${N})` }
+      : { nombre: cliente, pais: ctx.paisNombre || "", celular, dia: String(inp.dia), hora: minutos, productos: [], nota: tema, origen: `WhatsApp (agendada por ${N})` })
       .catch((e) => ({ ok: false, estado: 502, error: String((e && e.message) || e).slice(0, 120) }));
-    if (r.ok) { ctx.llamada = r.cuando; reg(`ok ${r.cuando}`); return { ok: true, confirmada: true, cuando: r.cuando, nota: "Confírmale el día y la hora (hora de Colombia). Alexander ya quedó avisado." }; }
+    if (r.ok) {
+      ctx.llamada = r.cuando; ctx.llamadaEvento = { id: r.eventoId || (actual && actual.id) || "", inicio: r.inicio, cuando: r.cuando };
+      reg(mover ? `reprogramada: ${actual.cuando} → ${r.cuando}` : `ok ${r.cuando}`);
+      return mover
+        ? { ok: true, confirmada: true, reprogramada: true, antes: actual.cuando, cuando: r.cuando, nota: "Confírmale el nuevo día y hora (hora de Colombia). Se movió la misma cita: la anterior ya no existe." }
+        : { ok: true, confirmada: true, cuando: r.cuando, nota: "Confírmale el día y la hora (hora de Colombia). Alexander ya quedó avisado." };
+    }
     if (!r.inactiva) {
       reg(`FALLA ${r.error}`);
-      if (r.estado === 409) return { ok: false, error: "Ese horario se acaba de ocupar: usa horarios_llamada otra vez y ofrécele otros." };
+      if (r.estado === 409) return { ok: false, error: "Ese horario ya lo tiene otro cliente: usa horarios_llamada otra vez y ofrécele otros." };
       if (r.estado === 429) return { ok: false, error: "Este cliente ya tiene llamadas agendadas hoy: ofrécele pasarle el chat a Alexander." };
       if (r.estado === 400) return { ok: false, error: r.error + " Usa horarios_llamada y ofrécele uno de esos horarios." };
     }
