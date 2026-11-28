@@ -44,7 +44,19 @@ globalThis.fetch = async (url, op = {}) => {
     ? new Response(new Uint8Array(6000), { headers: { "content-type": "audio/ogg" } }) : J({ code: "missing_credentials" }, 401);
   return J({ error: "no simulado: " + url }, 404);
 };
-const kv = () => { const m = new Map(); return { get: async (k) => (m.has(k) ? m.get(k) : null), put: async (k, v) => { m.set(k, v); }, _m: m }; };
+const kv = () => { const m = new Map(), meta = new Map(); return {
+  get: async (k) => (m.has(k) ? m.get(k) : null), put: async (k, v, o) => { m.set(k, v); if (o && o.metadata) meta.set(k, o.metadata); },
+  delete: async (k) => { m.delete(k); meta.delete(k); },
+  list: async ({ prefix = "" } = {}) => ({ keys: [...m.keys()].filter((k) => k.startsWith(prefix)).map((name) => ({ name, metadata: meta.get(name) })), list_complete: true }),
+  _m: m }; };
+// Sesión de la app de pedidos (misma firma que servidor/admin.js)
+const cookieAdmin = (clave) => { const exp = Math.floor(Date.now() / 1000) + 3600; return `ie_admin=${exp}.${createHmac("sha256", `${clave}:sesion-admin`).update(String(exp)).digest("hex")}`; };
+const app = async (env, ruta, cuerpo) => {
+  const r = await worker.default.fetch(new Request(`https://ingenieroespuelistico.com/api/admin/${ruta}`, cuerpo === undefined
+    ? { headers: { Cookie: cookieAdmin(env.ADMIN_CLAVE) } }
+    : { method: "POST", headers: { Cookie: cookieAdmin(env.ADMIN_CLAVE), "content-type": "application/json" }, body: JSON.stringify(cuerpo) }), env, ctx);
+  return r.json();
+};
 const almacen = () => { const m = new Map(); const a = { alarma: null }; return {
   get: async (k) => (m.has(k) ? structuredClone(m.get(k)) : undefined), put: async (k, v) => { m.set(k, structuredClone(v)); },
   delete: async (k) => m.delete(k), setAlarm: async (t) => { a.alarma = t; }, deleteAlarm: async () => { a.alarma = null; }, _m: m, _a: a }; };
@@ -569,6 +581,84 @@ await prueba("agenda: cambiar la fecha mueve la misma cita, cancelar la borra, y
   // Y al otro cliente ya no se le ofrece ese horario
   const otra = await ejecutar("horarios_llamada", {}, env2, { registro: [] });
   assert.ok(!otra.horarios.some((x) => x.dia === h.dia && x.minutos === h.minutos));
+});
+
+await prueba("app central: lo que Talía cede llega a Pendientes y se puede devolver a la asistente", async () => {
+  const env = nuevoEnv({ ADMIN_CLAVE: "clave-app" });
+  historial = [{ id: "b1", direction: "incoming", message: "quiero que me haga precio especial", sentAt: new Date().toISOString() }];
+  guion = [responder({ mensaje: "Listo mi amigo, ya le paso con Alexander.", ceder: true, motivo_cesion: "quiere negociar precio", resumen: "200 pares, pide descuento" })];
+  await webhook(env, evento("message.received", { text: historial[0].message, sender: { phoneNumber: "+" + TEL }, sentAt: historial[0].sentAt }));
+  await chat(env).obj.alarm();
+  const ini = await app(env, "inicio");
+  assert.equal(ini.asistente, "Talía");
+  const it = ini.bandeja.find((x) => x.tipo === "cedido");
+  assert.ok(it, "aparece en la bandeja"); assert.equal(it.motivo, "quiere negociar precio"); assert.equal(it.resumen, "200 pares, pide descuento"); assert.equal(it.tel, TEL); assert.equal(it.cid, CID);
+  assert.ok((await chat(env).st.get("humanoHasta")) > Date.now());
+  // Devolver a Talía: el chat vuelve a la asistente y sale de la bandeja
+  const r = await app(env, "pendiente", { id: it.id, accion: "devolver" });
+  assert.equal(r.ok, true);
+  assert.equal(await chat(env).st.get("humanoHasta"), undefined);
+  assert.equal((await app(env, "inicio")).bandeja.length, 0);
+});
+
+await prueba("app central: al despachar, la guía le llega al cliente por WhatsApp (o queda el enlace si pasaron 24 h)", async () => {
+  const env = nuevoEnv({ ADMIN_CLAVE: "clave-app", AGENTE_ACTIVO: "prueba", AGENTE_NUMEROS_PRUEBA: "+57 999" }); // la asistente no le responde: solo queda el directorio
+  await webhook(env, evento("message.received", { text: "buenas, ya pagué", sender: { phoneNumber: "+" + TEL } }));
+  const nuevo = await app(env, "nuevo", { cliente: { nombre: "Pedro Gallero", celular: TEL, ciudad: "Ibagué" }, productos: "24 pares acrílica 40", total: 120000, etapa: "por_despachar", medio: "Nequi" });
+  assert.equal(nuevo.ok, true, JSON.stringify(nuevo));
+  const id = nuevo.pedido.id;
+  llamadas = [];
+  const d = await app(env, "pedido", { id, cambios: { etapa: "despachado", guia: "240012345", transportadoraGuia: "Interrapidísimo", avisarCliente: true } });
+  assert.equal(d.ok, true); assert.equal(d.whatsapp.enviado, true, JSON.stringify(d.whatsapp));
+  const msg = envios().find((e) => e.message && e.message.includes("240012345"));
+  assert.ok(msg, "se envió la guía por Zernio");
+  assert.match(msg.message, /^Hola Pedro, su pedido IE-.* ya fue despachado por Interrapidísimo\. Número de guía: \*240012345\*/);
+  assert.match(d.pedido.historial.at(-1).texto, /Guía enviada al cliente por WhatsApp/);
+  // Ese mensaje no cuenta como "Alexander tomó el chat": la asistente sigue atendiendo
+  const mid = (await chat(env).st.get("mios")).at(-1);
+  await webhook(env, evento("message.sent", { id: "z9", platformMessageId: mid, direction: "outgoing", text: msg.message, sentVia: "api" }));
+  assert.equal(await chat(env).st.get("humanoHasta"), undefined);
+  // Por voz: "ya despaché…, guía 999" también avisa
+  const v = await app(env, "aplicar", { acciones: [{ tipo: "cambiar_etapa", pedido: id, etapa: "despachado", guia: "999" }] });
+  assert.equal(v.resultados[0].whatsapp.enviado, true);
+  // Si el cliente no escribe hace más de 24 h, no se envía sola: queda el enlace con el mensaje listo
+  const centralDO = env.CONVERSACIONES_WA._inst.get("__central__");
+  const dir = await centralDO.st.get("dir:" + TEL); dir.t = Date.now() - 30 * 3600e3; await centralDO.st.put("dir:" + TEL, dir);
+  const d2 = await app(env, "pedido", { id, cambios: { etapa: "despachado", guia: "777", avisarCliente: true } });
+  assert.equal(d2.whatsapp.enviado, false); assert.match(d2.whatsapp.motivo, /más de 24 horas/);
+  assert.match(d2.whatsapp.enlace, /^https:\/\/wa\.me\/573001112233\?text=Hola%20Pedro/);
+  // Cliente que nunca escribió por WhatsApp
+  const otro = await app(env, "nuevo", { cliente: { nombre: "Ana", celular: "3115550000" }, productos: "12 pares", total: 60000, etapa: "por_despachar" });
+  const d3 = await app(env, "pedido", { id: otro.pedido.id, cambios: { etapa: "despachado", guia: "555", avisarCliente: true } });
+  assert.equal(d3.whatsapp.enviado, false); assert.match(d3.whatsapp.motivo, /no le ha escrito/);
+});
+
+await prueba("app central: Talía ve los pedidos del cliente y su guía para responder \"¿ya despacharon?\"", async () => {
+  const env = nuevoEnv({ ADMIN_CLAVE: "clave-app" });
+  const nuevo = await app(env, "nuevo", { cliente: { nombre: "Pedro Gallero", celular: TEL }, productos: "24 pares acrílica 40", total: 120000, etapa: "por_despachar" });
+  await app(env, "pedido", { id: nuevo.pedido.id, cambios: { etapa: "despachado", guia: "240012345", transportadoraGuia: "Interrapidísimo" } });
+  historial = [{ id: "c1", direction: "incoming", message: "ya despacharon mi pedido?", sentAt: new Date().toISOString() }];
+  guion = [responder({ mensaje: "Sí señor, ya salió." })];
+  await webhook(env, evento("message.received", { text: historial[0].message, sender: { phoneNumber: "+" + TEL }, sentAt: historial[0].sentAt }));
+  await chat(env).obj.alarm();
+  const pedido = alModelo()[0].messages[0].content;
+  assert.match(pedido, new RegExp(`Pedidos de este cliente[\\s\\S]*${nuevo.pedido.id}[\\s\\S]*Despachado[\\s\\S]*guía 240012345 \\(Interrapidísimo\\)`));
+  assert.match(alModelo()[0].system, /ESTADO DE PEDIDOS/);
+});
+
+await prueba("app central: las llamadas agendadas, cambiadas y canceladas se reflejan en Pendientes", async () => {
+  const par = await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]);
+  const pem = `-----BEGIN PRIVATE KEY-----\n${Buffer.from(await crypto.subtle.exportKey("pkcs8", par.privateKey)).toString("base64")}\n-----END PRIVATE KEY-----\n`;
+  const env = nuevoEnv({ ADMIN_CLAVE: "clave-app", GOOGLE_CUENTA_SERVICIO: JSON.stringify({ client_email: "agenda@prueba.iam", private_key: pem }), GOOGLE_CALENDARIO: "cal@prueba" });
+  const h = (await ejecutar("horarios_llamada", {}, env, { registro: [] })).horarios;
+  const r = await agendaEnOrden(env, "reservar", { nombre: "Ana", pais: "Colombia", celular: "+573001111111", dia: h[0].dia, hora: h[0].minutos, nota: "quiere ser distribuidora" });
+  let b = (await app(env, "inicio")).bandeja.filter((x) => x.tipo === "llamada");
+  assert.equal(b.length, 1); assert.equal(b[0].cuando, h[0].texto); assert.equal(b[0].motivo, "quiere ser distribuidora");
+  await agendaEnOrden(env, "mover", { eventoId: r.eventoId, nombre: "Ana", celular: "+573001111111", dia: h[1].dia, hora: h[1].minutos, cuandoAntes: h[0].texto });
+  b = (await app(env, "inicio")).bandeja.filter((x) => x.tipo === "llamada");
+  assert.equal(b.length, 1, "la misma llamada, no dos"); assert.equal(b[0].cuando, h[1].texto);
+  await agendaEnOrden(env, "cancelar", { eventoId: r.eventoId, nombre: "Ana", celular: "+573001111111", cuando: h[1].texto });
+  assert.equal((await app(env, "inicio")).bandeja.length, 0);
 });
 
 await prueba("herramientas: mínimo, regalo, colores, oficina, internacional y EE. UU.", async () => {

@@ -17,21 +17,21 @@
 //   Tarea programada (cada 20 min) → avisa por Telegram los carritos que quedaron sin pagar
 
 import { Tienda } from "./catalogo.generado.js";
-import { registrarPedidoWeb, registrarPago, revisarAbandonados, leerPedido } from "./pedidos.js";
+import { registrarPedidoWeb, registrarPago, revisarAbandonados, leerPedido, leerCliente, ETAPAS } from "./pedidos.js";
 import { paypalListo, crearOrden, capturarOrden, consultarOrden, ESTADO_PAYPAL, probarPaypal } from "./paypal.js";
 import { atenderAdmin, resumenDiario } from "./admin.js";
 import { cuentaServicio, calendarioId, ocupado, crearEvento, moverEvento, borrarEvento } from "./calendario.js";
 import { enviarConfirmacion, correoValido } from "./correo.js";
 import { crearPQR, consultarPQR } from "./pqr.js";
-import { atenderWhatsApp, diagnosticoWhatsApp, conectarAgente, modoAgente, ConversacionWA, agendaEnOrden } from "./agente.js";
+import { atenderWhatsApp, diagnosticoWhatsApp, conectarAgente, modoAgente, ConversacionWA, agendaEnOrden, central } from "./agente.js";
 
-const VERSION = "2026-11-28.3";
+const VERSION = "2026-11-28.4";
 const C = Tienda.Calculo;
 
 // Agente de WhatsApp: la "memoria" de cada chat (Durable Object) se exporta aquí y usa las mismas
 // funciones de la tienda para cotizar (precios, Interrapidísimo, DHL) y para avisar por Telegram.
 export { ConversacionWA };
-conectarAgente({ Tienda, fleteColombia, fleteDHL, tasaDolar, telegram, horariosLlamada, reservarLlamada, moverLlamada, cancelarLlamada });
+conectarAgente({ Tienda, fleteColombia, fleteDHL, tasaDolar, telegram, horariosLlamada, reservarLlamada, moverLlamada, cancelarLlamada, leerCliente, leerPedido, ETAPAS });
 
 const CABECERAS = {
   "Content-Type": "application/json; charset=utf-8",
@@ -819,7 +819,7 @@ async function horariosLlamada(env, { franja = "", desde = "", max = 6, fresco =
 }
 
 // Crea la cita en Google Calendar y avisa por Telegram. Devuelve { ok, estado, error, cuando, ocupado }
-async function reservarLlamada({ nombre, pais, celular, dia, hora, productos = [], nota = "", origen = "la página web" }, env) {
+async function reservarLlamada({ nombre, pais, celular, dia, hora, productos = [], nota = "", origen = "la página web", cid = "" }, env) {
   if (!cuentaServicio(env)) return { ok: false, estado: 503, inactiva: true, error: "La agenda en línea no está activa. Escríbenos por WhatsApp." };
   const v = validarHorario(dia, hora);
   if (v.error) return { ok: false, estado: 400, error: v.error };
@@ -853,6 +853,7 @@ async function reservarLlamada({ nombre, pais, celular, dia, hora, productos = [
     nota ? `Comentario: ${esc(nota)}` : null,
     `Agendada desde ${esc(origen)}.`,
   ].filter((x) => x !== null).join("\n"));
+  await central(env, "agregar", { tipo: "llamada", cid, tel: celular, nombre, motivo: nota || productos.join(", "), eventoId: evento && evento.id, inicio: new Date(inicio).toISOString(), cuando });
   return { ok: true, inicio: new Date(inicio).toISOString(), cuando, eventoId: evento && evento.id };
 }
 
@@ -888,6 +889,7 @@ async function moverLlamada({ eventoId, nombre, pais, celular, dia, hora, cuando
     `📱 ${esc(celular)} · <a href="${esc(wa)}">WhatsApp</a>`,
     `Cambiada desde ${esc(origen)}. Es la misma cita en el calendario.`,
   ].filter((x) => x !== null).join("\n"));
+  await central(env, "agregar", { tipo: "llamada", tel: celular, nombre, eventoId: r.id, inicio: new Date(inicio).toISOString(), cuando });
   return { ok: true, inicio: new Date(inicio).toISOString(), cuando, eventoId: r.id };
 }
 
@@ -897,6 +899,7 @@ async function cancelarLlamada({ eventoId, nombre, celular, cuando = "", motivo 
   try { await borrarEvento(env, calendarioId(env, Tienda.NEGOCIO.correo), eventoId); }
   catch (e) { console.error("Google Calendar borrar", e && e.message); return { ok: false, estado: 502, error: "No pudimos cancelar la cita en este momento." }; }
   ocupadoGuardado = null;
+  await central(env, "cerrar", { eventoId, como: "cancelada" });
   await telegram(env, [
     "❌ <b>LLAMADA CANCELADA</b>",
     cuando ? `🗓 Era: ${esc(cuando)}` : null,

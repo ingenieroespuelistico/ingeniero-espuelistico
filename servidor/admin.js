@@ -4,6 +4,7 @@
 
 import { ETAPAS, leerPedido, leerCliente, guardarPedido, registrarCliente, dinero } from "./pedidos.js";
 import { listarPQR, leerPQR, actualizarPQR, TIPOS_PQR, ESTADOS_PQR } from "./pqr.js";
+import { central, enviarDesdeApp, liberarChat, nombreAgente } from "./agente.js";
 
 const COOKIE = "ie_admin";
 const DURACION = 30 * 86400;
@@ -64,7 +65,9 @@ export async function atenderAdmin(request, url, env, h) {
   const get = request.method === "GET", post = request.method === "POST";
   if (get && ruta === "inicio") {
     const pqrs = await listarPQR(env);
-    return h.json({ ok: true, etapas: ETAPAS, pedidos: await resumenes(env), hoy: ahoraISO(), pqrAbiertas: pqrs.filter((q) => q.e === "recibida" || q.e === "en_tramite").length });
+    const bandeja = ((await central(env, "listar")) || {}).items || [];
+    return h.json({ ok: true, etapas: ETAPAS, pedidos: await resumenes(env), hoy: ahoraISO(), pqrAbiertas: pqrs.filter((q) => q.e === "recibida" || q.e === "en_tramite").length,
+      bandeja, asistente: nombreAgente(env) });
   }
   if (get && ruta === "conexiones") return h.json({ ok: true, conexiones: await h.diagnostico(env) });
   if (get && ruta === "pqrs") return h.json({ ok: true, tipos: TIPOS_PQR, estados: ESTADOS_PQR, pqrs: await listarPQR(env) });
@@ -116,6 +119,14 @@ export async function atenderAdmin(request, url, env, h) {
     if (nota) c.notas = [...(c.notas || []), { fecha: ahoraISO(), texto: nota }].slice(-100);
     await env.PEDIDOS.put(`cliente:${cel}`, JSON.stringify(c), { metadata: { n: String(c.nombre || "").slice(0, 40), ci: String(c.ciudad || "").slice(0, 30), u: c.ultima, co: c.compras, t: c.comprado } });
     return h.json({ ok: true, cliente: c });
+  }
+  if (post && ruta === "pendiente") {
+    const b = await h.leerJSON(request);
+    const it = (((await central(env, "listar")) || {}).items || []).find((x) => b && x.id === b.id);
+    if (!it) return h.error("Ese pendiente ya no está en la bandeja", 404);
+    if (b.accion === "devolver" && it.cid) await liberarChat(env, it.cid);
+    await central(env, "cerrar", { id: it.id, como: b.accion === "devolver" ? "devuelto a la asistente" : "resuelto" });
+    return h.json({ ok: true });
   }
   if (post && ruta === "voz") return voz(request, env, h);
   if (post && ruta === "aplicar") {
@@ -198,7 +209,32 @@ async function actualizarPedido(env, id, cambios) {
   await guardarPedido(env, p);
   // Si quedó pagado, se suma a la ficha del cliente (una sola vez por pedido)
   if (["por_despachar", "despachado", "entregado"].includes(p.etapa)) await registrarCliente(env, p);
-  return { ok: true, pedido: p };
+  // Al despachar con guía, se le avisa al cliente por WhatsApp (si se pidió)
+  let whatsapp;
+  if (cambios.avisarCliente && p.etapa === "despachado" && p.guia) {
+    whatsapp = await avisarGuia(env, p).catch((e) => ({ enviado: false, motivo: "No se pudo enviar: " + String((e && e.message) || e).slice(0, 120), enlace: enlaceGuia(p) }));
+    p.historial.push({ fecha: ahoraISO(), texto: whatsapp.enviado ? "Guía enviada al cliente por WhatsApp (app)" : `Guía NO enviada por WhatsApp: ${whatsapp.motivo}` });
+    await guardarPedido(env, p);
+  }
+  return { ok: true, pedido: p, ...(whatsapp ? { whatsapp } : {}) };
+}
+
+/* ---------------- Guía al cliente por WhatsApp ---------------- */
+export function textoGuia(p) {
+  const c = p.cliente || {}, nombre1 = String(c.nombre || "").trim().split(/\s+/)[0];
+  const transp = p.transportadoraGuia || (p.envio && p.envio.transportadora) || "";
+  return `Hola${nombre1 ? " " + nombre1 : ""}, su pedido ${p.id} de Ingeniero Espuelístico ya fue despachado${transp ? " por " + transp : ""}. Número de guía: *${p.guia}*. ¡Gracias por su compra!`;
+}
+const enlaceGuia = (p) => { const cel = String((p.cliente || {}).celular || "").replace(/\D/g, ""); return cel ? `https://wa.me/${cel}?text=${encodeURIComponent(textoGuia(p))}` : ""; };
+// WhatsApp solo deja escribirle al cliente sin plantilla durante 24 h desde su último mensaje
+async function avisarGuia(env, p) {
+  const cel = String((p.cliente || {}).celular || "").replace(/\D/g, ""), enlace = enlaceGuia(p);
+  if (!cel) return { enviado: false, motivo: "El pedido no tiene celular.", enlace };
+  const d = ((await central(env, "buscar", { tel: cel })) || {}).entrada;
+  if (!d || !d.cid) return { enviado: false, motivo: "Este cliente no le ha escrito al WhatsApp del negocio desde que está la asistente.", enlace };
+  if (Date.now() - Number(d.t || 0) > 23.5 * 3600e3) return { enviado: false, motivo: "El cliente no escribe hace más de 24 horas: WhatsApp no deja mandarle mensajes automáticos.", enlace };
+  const r = await enviarDesdeApp(env, d.cid, d.cuenta, textoGuia(p));
+  return r.ok ? { enviado: true } : { enviado: false, motivo: "No se pudo enviar: " + (r.error || "error"), enlace };
 }
 
 async function nuevoPedido(env, b, idPedido) {
@@ -370,7 +406,8 @@ function validarAccion(a, porId, lista) {
     accion.etapa = a.etapa;
     accion.guia = limpio(a.guia, 60).replace(/[^\w-]/g, "") || undefined;
     if (p.e === a.etapa && !accion.guia) return { ok: false, duda: `El pedido de ${quien} ya estaba en «${ETAPAS[p.e]}».` };
-    accion.descripcion = p.e === a.etapa ? `${quien}: guía ${accion.guia}` : `${quien}: ${ETAPAS[p.e] || p.e} → ${ETAPAS[a.etapa]}${accion.guia ? ", guía " + accion.guia : ""}`;
+    accion.descripcion = (p.e === a.etapa ? `${quien}: guía ${accion.guia}` : `${quien}: ${ETAPAS[p.e] || p.e} → ${ETAPAS[a.etapa]}${accion.guia ? ", guía " + accion.guia : ""}`)
+      + (a.etapa === "despachado" && accion.guia ? " · se le avisa al cliente por WhatsApp" : "");
   } else if (tipo === "registrar_costo") {
     const c = numero(a.costo);
     if (!c) return { ok: false, duda: `No entendí el costo del pedido de ${quien}.` };
@@ -397,7 +434,7 @@ async function aplicarAccion(env, a, idPedido) {
       .then((r) => (r.ok ? { ok: true, pedido: r.pedido.id } : r));
   }
   const cambios = {
-    cambiar_etapa: { etapa: a.etapa, ...(a.guia ? { guia: a.guia } : {}) },
+    cambiar_etapa: { etapa: a.etapa, ...(a.guia ? { guia: a.guia, avisarCliente: a.etapa === "despachado" } : {}) },
     registrar_costo: { costo: a.costo },
     proveedores_pagados: { proveedoresPagados: true },
     registrar_pago: { pago: { monto: a.monto, medio: a.medio } },
@@ -405,7 +442,7 @@ async function aplicarAccion(env, a, idPedido) {
   }[a.tipo];
   if (!cambios) return { ok: false, error: "Acción no válida" };
   const r = await actualizarPedido(env, limpio(a.pedido, 30), cambios);
-  return r.ok ? { ok: true, pedido: a.pedido } : { ok: false, error: r.error };
+  return r.ok ? { ok: true, pedido: a.pedido, ...(r.whatsapp ? { whatsapp: r.whatsapp } : {}) } : { ok: false, error: r.error };
 }
 
 /* ---------------- Resumen de la mañana (Telegram) ---------------- */

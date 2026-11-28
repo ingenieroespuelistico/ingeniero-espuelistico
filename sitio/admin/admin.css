@@ -132,3 +132,15 @@ a { color: var(--azul); }
 .negativo { color: var(--rojo); }
 .ayuda { margin: 0; color: var(--suave); font-size: .92rem; }
 .propuesta__titulo { margin: 0; font-weight: 700; }
+
+/* Pendientes (bandeja: lo que te pasó la asistente, llamadas, avisos) */
+.pendientes { display: grid; gap: 10px; }
+.pendiente { border: 1px solid var(--linea); border-left: 4px solid var(--azul); border-radius: 12px; padding: 10px 12px; display: grid; gap: 6px; background: #fff; }
+.pendiente--cedido, .pendiente--freno { border-left-color: var(--rojo); }
+.pendiente--llamada, .pendiente--solicitud_llamada { border-left-color: var(--verde); }
+.pendiente--aviso { border-left-color: var(--amarillo); }
+.pendiente__titulo { font-weight: 700; }
+.pendiente__dato { color: var(--suave); font-size: .9rem; margin: 0; }
+.pendiente__botones { display: flex; flex-wrap: wrap; gap: 6px; }
+.resultado-wa { border-radius: 12px; padding: 10px 12px; font-size: .92rem; background: var(--verde-claro); }
+.resultado-wa--falla { background: var(--amarillo-claro); }
