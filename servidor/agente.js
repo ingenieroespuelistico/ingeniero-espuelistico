@@ -588,6 +588,7 @@ function datosTienda(env) {
   if (T.CUOTAS_SIN_INTERES > 1) l.push(`Pago en línea con tarjeta: hasta ${T.CUOTAS_SIN_INTERES} cuotas sin interés.`);
   l.push(`Envío propio internacional (estimado máximo): USD ${I.base} hasta 1 kg + USD ${I.porMedioKiloExtra} por cada medio kilo adicional, a: ${(I.paisesConTarifa || []).join(", ")}. Demás países: DHL.`);
   l.push(`NO se envía a: ${Object.values(N.paisesSinEnvio || {}).join(", ")}.`);
+  l.push(`Nequi del negocio: ${env.PAGO_NEQUI ? String(env.PAGO_NEQUI).slice(0, 200) : "(no configurado: si piden Nequi, pásale el chat a Alexander)"}`);
   l.push(`Horario de llamadas con Alexander: ${horarioLlamadas()}.`);
   l.push(`Fotos que puedes enviar (ids para el campo fotos): ${T.PRODUCTOS.map((p) => p.id).join(", ")}.`);
   // Preguntas frecuentes de la tienda, como apoyo. Las de regalos y pagos se omiten: las reglas del agente las cubren mejor.

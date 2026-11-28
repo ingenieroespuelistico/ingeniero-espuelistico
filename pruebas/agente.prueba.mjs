@@ -176,7 +176,7 @@ await prueba("flujo completo: cotiza con precios reales, cotiza envío y respond
   assert.equal(m.length, 3);
   assert.match(m[0].system, /DATOS DE LA TIENDA/);
   assert.match(m[0].system, /acrilica → Espuela acrílica amarilla.*Minorista \$4\.000/);
-  assert.ok(!m[0].system.includes("300 000 0000"), "el agente ya no tiene los datos de pago: los da Alexander");
+  assert.match(m[0].system, /Nequi del negocio: Nequi 300 000 0000/, "Talía puede dar el Nequi");
   assert.match(m[0].messages[0].content, /País por el número: Colombia/);
   const r1 = JSON.parse(m[1].messages.at(-1).content[0].content);
   assert.equal(r1.subtotal_cop, 96000); assert.equal(r1.nivel, "Minorista"); assert.equal(r1.falta_minimo, null);
