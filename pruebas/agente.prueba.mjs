@@ -474,6 +474,46 @@ await prueba("foto citada: si el cliente responde seleccionando una foto, el mod
   }
 });
 
+await prueba("control de agenda: no puede decir que agendó sin agendar (corrige o le pasa la solicitud a Alexander)", async () => {
+  // 1) Dice "quedó agendada" sin herramienta → se le devuelve, agenda de verdad y entonces sí se envía
+  const env = nuevoEnv({ SALUD_CLAVE: "c9" });
+  historial = [{ id: "a1", direction: "incoming", message: "mañana a las 10 está bien", sentAt: new Date().toISOString() }];
+  guion = [
+    responder({ mensaje: "Listo mi amigo, su llamada quedó agendada para mañana a las 10:00 a. m." }),
+    usoHerramienta("t2", "agendar_llamada", { nombre: "Pedro", preferencia: "mañana a las 10:00 a. m." }),
+    responder({ mensaje: "Listo mi amigo, ya le pasé su solicitud: Alexander lo llama mañana a las 10:00 a. m." }),
+  ];
+  await webhook(env, evento("message.received", { text: historial[0].message, sender: { phoneNumber: "+" + TEL }, sentAt: historial[0].sentAt }));
+  await chat(env).obj.alarm();
+  const m = alModelo();
+  assert.equal(m.length, 3, "se le devolvió la respuesta falsa al modelo");
+  const devuelto = m[1].messages.at(-1).content[0];
+  assert.equal(devuelto.is_error, true); assert.match(devuelto.content, /NO ENVIADO: dices que la llamada quedó agendada/);
+  assert.match(telegrams()[0], /SOLICITUD DE LLAMADA[\s\S]*mañana a las 10/);
+  assert.equal(envios().length, 1); assert.match(envios()[0].message, /Alexander lo llama mañana/);
+  const r = await (await worker.default.fetch(new Request("https://ingenieroespuelistico.com/api/whatsapp/diagnostico?clave=c9"), env, ctx)).json();
+  assert.match(r.ultimasDecisiones.find((e) => e.herramientas).herramientas.join(" | "), /control: dijo que la llamada quedó agendada[\s\S]*agendar_llamada: solicitud enviada/);
+
+  // 2) Si insiste sin agendar → no se envía la mentira: mensaje seguro + aviso a Alexander
+  reiniciar();
+  const env2 = nuevoEnv();
+  historial = [{ id: "a2", direction: "incoming", message: "a las 3 me sirve", sentAt: new Date().toISOString() }];
+  guion = [responder({ mensaje: "Perfecto, le agendé la llamada para hoy a las 3." }), responder({ mensaje: "Listo, quedó agendada la llamada." })];
+  await webhook(env2, evento("message.received", { text: historial[0].message, sender: { phoneNumber: "+" + TEL }, sentAt: historial[0].sentAt }));
+  await chat(env2).obj.alarm();
+  assert.match(envios()[0].message, /ya le pasé su solicitud de llamada a Alexander para que le confirme el día y la hora/);
+  assert.match(telegrams()[0], /no quedó agendada automáticamente/);
+
+  // 3) Ofrecer la llamada no es afirmar que se agendó
+  reiniciar();
+  const env3 = nuevoEnv();
+  historial = [{ id: "a3", direction: "incoming", message: "quiero descuento", sentAt: new Date().toISOString() }];
+  guion = [responder({ mensaje: "¿Prefiere que le pase el chat a Alexander o le agendo una llamada para que hablen por teléfono?" })];
+  await webhook(env3, evento("message.received", { text: historial[0].message, sender: { phoneNumber: "+" + TEL }, sentAt: historial[0].sentAt }));
+  await chat(env3).obj.alarm();
+  assert.equal(alModelo().length, 1); assert.match(envios()[0].message, /le agendo una llamada/);
+});
+
 await prueba("herramientas: mínimo, regalo, colores, oficina, internacional y EE. UU.", async () => {
   const env = nuevoEnv();
   const poco = await ejecutar("cotizar_productos", { lineas: [{ producto: "acrilica", cantidad: 5, medida: 40 }] }, env);
