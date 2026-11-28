@@ -273,7 +273,10 @@ async function atender(ev, env, s) {
   const hist = await leerHistorial(env, cid, cuenta);
   const tEste = tiempoDe(m) || Date.parse(ev.timestamp) || Date.now();
   if (!hist.some((x) => x.direction === "incoming" && Math.abs(tiempoDe(x) - tEste) < 3000)) {
-    hist.push({ direction: "incoming", message: textoDe(m), attachments: m.attachments || [], sentAt: m.sentAt || ev.timestamp });
+    hist.push({ id: m.platformMessageId || m.id, direction: "incoming", message: textoDe(m), attachments: m.attachments || [], metadata: m.metadata || {}, sentAt: m.sentAt || ev.timestamp });
+  } else if (m.metadata && m.metadata.quotedMessageId) {
+    const x = hist.find((y) => y.direction === "incoming" && Math.abs(tiempoDe(y) - tEste) < 3000);
+    if (x && !(x.metadata && x.metadata.quotedMessageId)) x.metadata = { ...(x.metadata || {}), quotedMessageId: m.metadata.quotedMessageId };
   }
   hist.sort((a, b) => tiempoDe(a) - tiempoDe(b));
 
@@ -323,7 +326,7 @@ async function atender(ev, env, s) {
 
   // Si un audio no se pudo escuchar, no se le pregunta al modelo: se le pasa el chat a Alexander de una vez
   if (audiosFallidos) {
-    const textoCesion = `${primera ? `Le habla *${N}* 🤖, la asistente con inteligencia artificial de Alexander.\n` : ""}Mi amigo, no logré escuchar su audio. Ya le paso su mensaje a Alexander para que lo atienda${enHorario(Date.now()) ? " personalmente" : " en el horario de atención"}.`;
+    const textoCesion = `${primera ? `Le habla *${N}* 👩‍💼, la asistente virtual de Alexander (IA).\n` : ""}Mi amigo, no logré escuchar su audio. Ya le paso su mensaje a Alexander para que lo atienda${enHorario(Date.now()) ? " personalmente" : " en el horario de atención"}.`;
     await s.put("enviandoHasta", Date.now() + 120e3);
     const mid = await enviarZernio(env, cid, cuenta, { message: textoCesion });
     await s.put("mios", [...mios, mid].filter(Boolean).slice(-60));
@@ -338,6 +341,7 @@ async function atender(ev, env, s) {
   const campana = ((m.metadata || {}).ad || {}).campaignName || (conv.adAttribution || {}).campaignName || "";
   const previo = hist.some((x) => tiempoDe(x) < ahora - 2 * DIA * 1000);
   const fotosYa = Object.fromEntries(Object.entries((await s.get("fotosEnviadas")) || {}).filter(([, t]) => ahora - t < FOTOS_DIAS * DIA * 1000));
+  const fotosMsg = (await s.get("fotosMsg")) || {}; // id del mensaje de WhatsApp → producto de la foto
   const nombreProd = (id) => (H.Tienda.PRODUCTOS.find((p) => p.id === id) || {}).nombre || id;
   const fotosTexto = Object.entries(fotosYa).map(([id, t]) => `${nombreProd(id)} (id ${id}, ${horaCO(t)})`).join("; ");
   const sistema = `${CONOCIMIENTO.replaceAll("{NOMBRE}", N)}
@@ -353,7 +357,7 @@ Hora actual en Colombia: ${horaCO(ahora)} (${enHorario(ahora) ? "dentro" : "FUER
 - Fotos ya enviadas en este chat: ${fotosTexto || "ninguna"}
 ${campana ? `- Llegó por el anuncio: ${campana}\n` : ""}${audiosFallidos ? `- OJO: ${audiosFallidos} audio(s) del cliente no se pudieron transcribir.\n` : ""}
 HISTORIAL (lo más antiguo arriba; NEGOCIO incluye mensajes de Alexander y del asistente)
-${hist.slice(-HISTORIAL).map(lineaHistorial).join("\n")}
+${hist.slice(-HISTORIAL).map((x) => lineaHistorial(x, { fotosMsg, porId: new Map(hist.filter((y) => y.id).map((y) => [y.id, y])) })).join("\n")}
 
 Responde al último turno del cliente. Usa las herramientas para cualquier precio o envío y termina SIEMPRE con la herramienta responder.`;
 
@@ -363,7 +367,10 @@ Responde al último turno del cliente. Usa las herramientas para cualquier preci
   // Enviar
   let texto = String(decision.mensaje || "").trim().slice(0, 1500);
   // En el primer mensaje del chat siempre se presenta como asistente con IA, aunque el modelo lo olvide
-  if (primera && texto && !texto.toLowerCase().includes(N.toLowerCase())) texto = `Le habla *${N}* 🤖, la asistente con inteligencia artificial de Alexander.\n${texto}`;
+  // Aviso obligatorio de IA al inicio de cada chat (política de uso de Anthropic): si falta, se agrega
+  const avisaIA = (t) => /\(IA\)|\bIA\b|inteligencia artificial/i.test(t);
+  if (primera && texto && !texto.toLowerCase().includes(N.toLowerCase())) texto = `Le habla *${N}* 👩‍💼, la asistente virtual de Alexander (IA).\n${texto}`;
+  else if (primera && texto && !avisaIA(texto)) { const i = texto.toLowerCase().indexOf(N.toLowerCase()); texto = texto.slice(0, i + N.length) + " (IA)" + texto.slice(i + N.length); }
   // Fotos: no se repiten las ya enviadas en este chat, salvo que el cliente las pida de nuevo (reenviar_fotos)
   const pedidas = [...new Set((decision.fotos || []).filter((id) => H.Tienda.PRODUCTOS.some((p) => p.id === id)))];
   const fotos = (decision.reenviar_fotos ? pedidas : pedidas.filter((id) => !fotosYa[id])).slice(0, MAX_FOTOS);
@@ -373,9 +380,10 @@ Responde al último turno del cliente. Usa las herramientas para cualquier preci
   for (const id of fotos) {
     const mid = await enviarZernio(env, cid, cuenta, { attachmentUrl: `${H.Tienda.NEGOCIO.sitio}/fotos/${id}/1.jpg`, attachmentType: "image" }).catch(() => null);
     if (mid !== null) fotosYa[id] = Date.now();
+    if (mid) fotosMsg[mid] = id;
     enviados.push(mid || "");
   }
-  if (fotos.length) await s.put("fotosEnviadas", fotosYa);
+  if (fotos.length) { await s.put("fotosEnviadas", fotosYa); await s.put("fotosMsg", Object.fromEntries(Object.entries(fotosMsg).slice(-80))); }
   await s.put("mios", [...mios, ...enviados.filter(Boolean)].slice(-60));
   await s.put("contador", { hora, n: n + 1 });
 
@@ -410,14 +418,37 @@ function esRespuestaAutomatica(x, hist) {
   return Boolean(prev) && t - prev <= AUTOMATICO_MS;
 }
 
-function lineaHistorial(x) {
+// ¿De qué producto es una foto? Por el id del mensaje (fotos que mandó la asistente) o por su enlace (/fotos/{producto}/)
+function productoDeFoto(x, a, c) {
+  const porMsg = (c.fotosMsg || {})[x.id];
+  const porUrl = [a && a.url, a && a.previewUrl].map((u) => (String(u || "").match(/\/fotos\/([a-z0-9-]+)\//) || [])[1]).find(Boolean);
+  const id = porMsg || porUrl;
+  const p = id && H.Tienda.PRODUCTOS.find((y) => y.id === id);
+  return p ? p.nombre : "";
+}
+function describirFoto(x, a, c) {
+  const nombre = productoDeFoto(x, a, c);
+  return nombre ? `[FOTO enviada: ${nombre}]` : "[FOTO enviada, sin saber de qué producto]";
+}
+export function lineaHistorial(x, c = {}) {
   const quien = x.direction === "incoming" ? "CLIENTE" : "NEGOCIO";
   const adj = (x.attachments || []).map((a) => (esAudio(a)
     ? (x.transcripcion ? `[AUDIO transcrito: "${x.transcripcion}"]` : x.direction === "incoming" ? "[AUDIO del cliente]" : "[AUDIO]")
-    : x.direction === "outgoing" && a.type === "image" ? "[FOTO enviada]"
+    : x.direction === "outgoing" && a.type === "image" ? describirFoto(x, a, c)
     : `[${String(a.type || "adjunto").toUpperCase()} que no puedes ver]`)).join(" ");
   const t = textoDe(x).replace(/^\[unsupported message\]$/i, "[mensaje no soportado]");
-  return `[${horaCO(tiempoDe(x))}] ${quien}: ${[adj, t].filter(Boolean).join(" ").slice(0, 600)}`;
+  // Si el cliente respondió seleccionando un mensaje (por ejemplo, una foto), se dice cuál
+  const q = (x.metadata || {}).quotedMessageId;
+  let cita = "";
+  if (q && x.direction === "incoming") {
+    const citado = c.porId && c.porId.get(q);
+    const foto = citado && (citado.attachments || []).find((a) => a.type === "image");
+    if (citado && foto && citado.direction === "outgoing") cita = `(responde a esta foto: ${describirFoto(citado, foto, c)})`;
+    else if (citado) cita = `(responde a: "${textoDe(citado).slice(0, 80) || "[adjunto]"}")`;
+    else if ((c.fotosMsg || {})[q]) cita = `(responde a esta foto: ${describirFoto({ id: q }, null, c)})`;
+    else cita = "(responde a un mensaje anterior que no está en el historial)";
+  }
+  return `[${horaCO(tiempoDe(x))}] ${quien}: ${[cita, adj, t].filter(Boolean).join(" ").slice(0, 700)}`;
 }
 
 async function leerHistorial(env, cid, cuenta) {
