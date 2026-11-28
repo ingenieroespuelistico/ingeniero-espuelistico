@@ -378,9 +378,10 @@ await prueba("Talía: se presenta como IA en el primer mensaje del chat (aunque 
   guion = [responder({ mensaje: "Buenas tardes mi amigo, le manejamos 4 espuelas." })];
   await webhook(env, evento("message.received", { text: historial[0].message, sender: { phoneNumber: "+" + TEL }, sentAt: historial[0].sentAt }));
   await chat(env).obj.alarm();
-  assert.match(alModelo()[0].system, /Te llamas Talía y eres la asistente con inteligencia artificial de Alexander/);
+  assert.match(alModelo()[0].system, /Te llamas Talía y eres la asistente virtual de Alexander \(una inteligencia artificial\)/);
   assert.match(alModelo()[0].messages[0].content, /Primera respuesta tuya en este chat: sí/);
-  assert.match(envios()[0].message, /^Le habla \*Talía\* 🤖, la asistente con inteligencia artificial de Alexander\.\nBuenas tardes/);
+  assert.match(envios()[0].message, /^Le habla \*Talía\* 👩‍💼, la asistente virtual de Alexander \(IA\)\.\nBuenas tardes/);
+  assert.ok(!/🤖|con inteligencia artificial/.test(envios()[0].message));
   llamadas = [];
   historial.push({ id: "t2", direction: "outgoing", message: envios.length ? "Le habla Talía..." : "", sentVia: "api", sentAt: new Date(Date.now() - 30000).toISOString() },
     { id: "t3", direction: "incoming", message: "y en caja?", sentAt: new Date().toISOString() });
@@ -392,11 +393,12 @@ await prueba("Talía: se presenta como IA en el primer mensaje del chat (aunque 
   reiniciar();
   const env2 = nuevoEnv({ AGENTE_NOMBRE: "Luna" });
   historial = [{ id: "t4", direction: "incoming", message: "hola", sentAt: new Date().toISOString() }];
-  guion = [responder({ mensaje: "Buenas, le habla Luna 🤖, la asistente con inteligencia artificial de Alexander." })];
+  guion = [responder({ mensaje: "Buenas, le habla Luna 👩‍💼, la asistente virtual de Alexander." })];
   await webhook(env2, evento("message.received", { text: "hola", sender: { phoneNumber: "+" + TEL }, sentAt: historial[0].sentAt }));
   await chat(env2).obj.alarm();
   assert.match(alModelo()[0].system, /Te llamas Luna/);
   assert.ok(!/Talía/.test(envios()[0].message), "si el modelo ya se presentó, no se repite");
+  assert.equal(envios()[0].message, "Buenas, le habla Luna (IA) 👩‍💼, la asistente virtual de Alexander.", "si olvidó el aviso de IA, se agrega junto al nombre");
 });
 
 await prueba("llamada sin agenda en línea: pide día y hora y le manda la solicitud a Alexander por Telegram", async () => {
@@ -439,6 +441,37 @@ await prueba("llamada con Google Calendar: ofrece horarios libres, agenda y la p
   const wj = await w.json();
   assert.equal(w.status, 200, JSON.stringify(wj)); assert.equal(wj.ok, true);
   assert.match(telegrams().at(-1), /Agendada desde la página web/);
+});
+
+await prueba("foto citada: si el cliente responde seleccionando una foto, el modelo sabe de qué producto es", async () => {
+  const env = nuevoEnv();
+  const t0 = Date.now() - 120000;
+  historial = [{ id: "wamid.c1", direction: "incoming", message: "que espuelas tiene", sentAt: new Date(t0).toISOString() }];
+  guion = [responder({ mensaje: "Le manejamos estas.", fotos: ["acrilica", "negra-casquillo"] })];
+  await webhook(env, evento("message.received", { text: historial[0].message, sender: { phoneNumber: "+" + TEL }, sentAt: historial[0].sentAt }));
+  await chat(env).obj.alarm();
+  const ids = envios().filter((e) => e.attachmentUrl).map((_, i) => `wamid.AG${i + 2}`); // los ids que devolvió el envío simulado (texto = AG1)
+  assert.deepEqual(ids, ["wamid.AG2", "wamid.AG3"]);
+  // El cliente selecciona la foto de la negra (la segunda) y escribe "esta en 40"
+  llamadas = [];
+  historial.push(
+    { id: "wamid.AG1", direction: "outgoing", message: "Le manejamos estas.", sentVia: "api", sentAt: new Date(t0 + 9000).toISOString() },
+    { id: "wamid.AG2", direction: "outgoing", message: "", attachments: [{ type: "image", url: "https://cdn.zernio.prueba/x1.jpg" }], sentVia: "api", sentAt: new Date(t0 + 10000).toISOString() },
+    { id: "wamid.AG3", direction: "outgoing", message: "", attachments: [{ type: "image", url: "https://cdn.zernio.prueba/x2.jpg" }], sentVia: "api", sentAt: new Date(t0 + 11000).toISOString() },
+    { id: "wamid.c2", direction: "incoming", message: "esta en 40", metadata: { quotedMessageId: "wamid.AG3" }, sentAt: new Date().toISOString() });
+  guion = [responder({ mensaje: "Listo." })];
+  await webhook(env, evento("message.received", { text: "esta en 40", sender: { phoneNumber: "+" + TEL }, sentAt: historial.at(-1).sentAt }));
+  await chat(env).obj.alarm();
+  const pedido = alModelo()[0].messages[0].content;
+  assert.match(pedido, /NEGOCIO: \[FOTO enviada: Espuela acrílica amarilla\]/);
+  assert.match(pedido, /NEGOCIO: \[FOTO enviada: Espuela negra reforzada\]/);
+  assert.match(pedido, /CLIENTE: \(responde a esta foto: \[FOTO enviada: Espuela negra reforzada\]\) esta en 40/);
+  // Una foto que mandó Alexander a mano se reconoce por su enlace de la tienda; si no, el modelo debe preguntar
+  const { lineaHistorialPrueba } = await import("../servidor/agente.js").then((m) => ({ lineaHistorialPrueba: m.lineaHistorial }));
+  if (lineaHistorialPrueba) {
+    assert.match(lineaHistorialPrueba({ direction: "outgoing", attachments: [{ type: "image", url: "https://ingenieroespuelistico.com/fotos/blanca-enteriza/1.jpg" }], sentAt: new Date().toISOString() }), /FOTO enviada: Espuela blanca enteriza/);
+    assert.match(lineaHistorialPrueba({ direction: "outgoing", attachments: [{ type: "image", url: "https://otro.prueba/a.jpg" }], sentAt: new Date().toISOString() }), /sin saber de qué producto/);
+  }
 });
 
 await prueba("herramientas: mínimo, regalo, colores, oficina, internacional y EE. UU.", async () => {
@@ -507,7 +540,7 @@ await prueba("fotos: no repite las ya enviadas, salvo que el cliente las pida", 
   await chat(env).obj.alarm();
   const pedido = alModelo()[0].messages[0].content;
   assert.match(pedido, /Fotos ya enviadas en este chat: Espuela acrílica amarilla \(id acrilica/);
-  assert.match(pedido, /NEGOCIO: \[FOTO enviada\]/);
+  assert.match(pedido, /NEGOCIO: \[FOTO enviada: Espuela acrílica amarilla\]/, "sabe de qué producto es cada foto");
   assert.deepEqual(envios().filter((e) => e.attachmentUrl).map((e) => e.attachmentUrl), ["https://ingenieroespuelistico.com/fotos/negra-casquillo/1.jpg"]);
 
   // Tercer turno: el cliente pide otra vez la foto → reenviar_fotos la deja pasar
