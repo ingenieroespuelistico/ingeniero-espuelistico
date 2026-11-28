@@ -689,14 +689,44 @@ async function llamarModelo(env, sistema, mensajes, eleccion) {
   return r.json();
 }
 
+// ¿El mensaje dice que una llamada ya quedó agendada? (no cuenta ofrecerla: "¿le agendo una llamada?")
+// (sin \b al final: en JavaScript la "é" no cuenta como letra para \b)
+const AFIRMA_AGENDA = /(^|[^a-záéíóúñ])(agendé|agendad[oa]s?|agendamos|programé|programad[oa]s?|le dejé (la )?(llamada|cita))(?![a-záéíóúñ])/i;
+const HORA_LLAMADA = /(^|[^a-záéíóúñ])lo (va a )?llamar?[áa]? (el |ma[ñn]ana|hoy|pasado|a las|este|esta)/i;
+const afirmaLlamada = (t) => (AFIRMA_AGENDA.test(t) && /llamad|cita/i.test(t)) || HORA_LLAMADA.test(t);
+
 async function pensar(env, sistema, pedido, ctx) {
   const mensajes = [{ role: "user", content: pedido }];
+  let revisado = false;
   for (let ronda = 0; ronda < MAX_RONDAS; ronda++) {
     const ultima = ronda === MAX_RONDAS - 1;
     const res = await llamarModelo(env, sistema, mensajes, ultima ? { type: "tool", name: "responder" } : { type: "any" });
     const usos = (res.content || []).filter((b) => b.type === "tool_use");
     const fin = usos.find((u) => u.name === "responder");
-    if (fin) return fin.input || {};
+    if (fin) {
+      const r = fin.input || {};
+      // Control: no puede decir que agendó una llamada si agendar_llamada no funcionó en esta respuesta
+      if (afirmaLlamada(String(r.mensaje || "")) && !ctx.llamada) {
+        if (!revisado && !ultima) {
+          revisado = true;
+          if (ctx.registro) ctx.registro.push("control: dijo que la llamada quedó agendada sin usar agendar_llamada; se le pidió hacerlo");
+          mensajes.push({ role: "assistant", content: res.content });
+          const resultados = [];
+          for (const u of usos) {
+            if (u.id === fin.id) { resultados.push({ type: "tool_result", tool_use_id: u.id, is_error: true,
+              content: "NO ENVIADO: dices que la llamada quedó agendada, pero no usaste agendar_llamada. Si el cliente ya eligió día y hora, usa agendar_llamada ahora (con dia y minutos de horarios_llamada, o con preferencia si la agenda no está activa). Si aún no ha elegido, usa horarios_llamada y ofrécele los horarios. Después responde." }); continue; }
+            const salida = await ejecutar(u.name, u.input || {}, env, ctx).catch(() => ({ ok: false, error: "Falla temporal de la herramienta." }));
+            resultados.push({ type: "tool_result", tool_use_id: u.id, content: JSON.stringify(salida) });
+          }
+          mensajes.push({ role: "user", content: resultados });
+          continue;
+        }
+        if (ctx.registro) ctx.registro.push("control: no logró agendar; se le pasa la solicitud a Alexander");
+        return { ...r, mensaje: "Listo mi amigo, ya le pasé su solicitud de llamada a Alexander para que le confirme el día y la hora.", avisar: true,
+          motivo_aviso: "El cliente pidió una llamada y no quedó agendada automáticamente: confírmale día y hora" };
+      }
+      return r;
+    }
     if (!usos.length) throw new Error("El modelo no usó herramientas");
     mensajes.push({ role: "assistant", content: res.content });
     const resultados = [];
