@@ -20,18 +20,18 @@ import { Tienda } from "./catalogo.generado.js";
 import { registrarPedidoWeb, registrarPago, revisarAbandonados, leerPedido } from "./pedidos.js";
 import { paypalListo, crearOrden, capturarOrden, consultarOrden, ESTADO_PAYPAL, probarPaypal } from "./paypal.js";
 import { atenderAdmin, resumenDiario } from "./admin.js";
-import { cuentaServicio, calendarioId, ocupado, crearEvento } from "./calendario.js";
+import { cuentaServicio, calendarioId, ocupado, crearEvento, moverEvento, borrarEvento } from "./calendario.js";
 import { enviarConfirmacion, correoValido } from "./correo.js";
 import { crearPQR, consultarPQR } from "./pqr.js";
-import { atenderWhatsApp, diagnosticoWhatsApp, conectarAgente, modoAgente, ConversacionWA } from "./agente.js";
+import { atenderWhatsApp, diagnosticoWhatsApp, conectarAgente, modoAgente, ConversacionWA, agendaEnOrden } from "./agente.js";
 
-const VERSION = "2026-11-28.2";
+const VERSION = "2026-11-28.3";
 const C = Tienda.Calculo;
 
 // Agente de WhatsApp: la "memoria" de cada chat (Durable Object) se exporta aquí y usa las mismas
 // funciones de la tienda para cotizar (precios, Interrapidísimo, DHL) y para avisar por Telegram.
 export { ConversacionWA };
-conectarAgente({ Tienda, fleteColombia, fleteDHL, tasaDolar, telegram, horariosLlamada, reservarLlamada });
+conectarAgente({ Tienda, fleteColombia, fleteDHL, tasaDolar, telegram, horariosLlamada, reservarLlamada, moverLlamada, cancelarLlamada });
 
 const CABECERAS = {
   "Content-Type": "application/json; charset=utf-8",
@@ -799,9 +799,9 @@ const fechaCO = (ms) => new Date(ms - 5 * 3600e3).toISOString().slice(0, 10);
 const textoCuando = (ms) => new Intl.DateTimeFormat("es-CO", { timeZone: "America/Bogota", weekday: "long", day: "numeric", month: "long", hour: "numeric", minute: "2-digit" }).format(new Date(ms));
 
 // Próximos horarios libres: por defecto el primero de la mañana y el primero de la tarde de cada día
-async function horariosLlamada(env, { franja = "", desde = "", max = 6 } = {}) {
+async function horariosLlamada(env, { franja = "", desde = "", max = 6, fresco = false } = {}) {
   if (!cuentaServicio(env)) return { activa: false };
-  const A = Tienda.AGENDA, lista = await listaOcupado(env), ahora = Date.now(), libres = [];
+  const A = Tienda.AGENDA, lista = await listaOcupado(env, fresco), ahora = Date.now(), libres = [];
   for (let k = 0; k <= A.diasAMostrar && libres.length < max; k++) {
     const dia = fechaCO(ahora + k * 86400000);
     if (/^\d{4}-\d{2}-\d{2}$/.test(desde) && dia < desde) continue;
@@ -821,10 +821,9 @@ async function horariosLlamada(env, { franja = "", desde = "", max = 6 } = {}) {
 // Crea la cita en Google Calendar y avisa por Telegram. Devuelve { ok, estado, error, cuando, ocupado }
 async function reservarLlamada({ nombre, pais, celular, dia, hora, productos = [], nota = "", origen = "la página web" }, env) {
   if (!cuentaServicio(env)) return { ok: false, estado: 503, inactiva: true, error: "La agenda en línea no está activa. Escríbenos por WhatsApp." };
-  const A = Tienda.AGENDA;
-  if (!C.horasAgenda(dia).includes(hora)) return { ok: false, estado: 400, error: "Esa hora no está dentro del horario de llamadas." };
-  const inicio = C.instanteColombia(dia, hora), fin = inicio + A.duracionMinutos * 60000;
-  if (inicio < Date.now() + (A.anticipacionMinutos - 5) * 60000 || inicio > Date.now() + 31 * 86400000) return { ok: false, estado: 400, error: "Elige una hora más adelante." };
+  const v = validarHorario(dia, hora);
+  if (v.error) return { ok: false, estado: 400, error: v.error };
+  const { inicio, fin } = v;
   // Freno contra abuso: máximo 2 citas por celular al día
   if (env.PEDIDOS) {
     const kc = `agenda:cel:${celular}`, nc = Number(await env.PEDIDOS.get(kc)) || 0;
@@ -836,8 +835,9 @@ async function reservarLlamada({ nombre, pais, celular, dia, hora, productos = [
   if (lista.some((o) => inicio < Date.parse(o.fin) && fin > Date.parse(o.inicio))) return { ok: false, estado: 409, error: "Esa hora se acaba de ocupar. Elige otra.", ocupado: lista };
   const cuando = textoCuando(inicio);
   const wa = `https://wa.me/${celular.replace(/\D/g, "")}`;
+  let evento;
   try {
-    await crearEvento(env, calendarioId(env, Tienda.NEGOCIO.correo), {
+    evento = await crearEvento(env, calendarioId(env, Tienda.NEGOCIO.correo), {
       inicio: new Date(inicio).toISOString(), fin: new Date(fin).toISOString(),
       titulo: `📞 Llamar a ${nombre} (${pais || "?"})`,
       descripcion: [`Celular: ${celular}`, `WhatsApp: ${wa}`, `País: ${pais}`, `Productos de interés: ${productos.join(", ") || "por definir"}`, nota ? `Comentario: ${nota}` : "", "", `Agendada desde ${origen}.`].filter((x) => x !== "").join("\n"),
@@ -853,7 +853,58 @@ async function reservarLlamada({ nombre, pais, celular, dia, hora, productos = [
     nota ? `Comentario: ${esc(nota)}` : null,
     `Agendada desde ${esc(origen)}.`,
   ].filter((x) => x !== null).join("\n"));
-  return { ok: true, inicio: new Date(inicio).toISOString(), cuando };
+  return { ok: true, inicio: new Date(inicio).toISOString(), cuando, eventoId: evento && evento.id };
+}
+
+function validarHorario(dia, hora) {
+  const A = Tienda.AGENDA;
+  if (!C.horasAgenda(dia).includes(hora)) return { error: "Esa hora no está dentro del horario de llamadas." };
+  const inicio = C.instanteColombia(dia, hora), fin = inicio + A.duracionMinutos * 60000;
+  if (inicio < Date.now() + (A.anticipacionMinutos - 5) * 60000 || inicio > Date.now() + 31 * 86400000) return { error: "Elige una hora más adelante." };
+  return { inicio, fin };
+}
+
+// Cambia de horario una cita que ya existe (la misma cita; si la borraron del calendario, se crea de nuevo)
+async function moverLlamada({ eventoId, nombre, pais, celular, dia, hora, cuandoAntes = "", origen = "WhatsApp" }, env) {
+  if (!cuentaServicio(env)) return { ok: false, estado: 503, inactiva: true, error: "La agenda en línea no está activa." };
+  const v = validarHorario(dia, hora);
+  if (v.error) return { ok: false, estado: 400, error: v.error };
+  const { inicio, fin } = v;
+  let lista;
+  try { lista = await listaOcupado(env, true); } catch (e) { console.error("Google Calendar", e && e.message); return { ok: false, estado: 502, error: "No pudimos revisar la agenda en este momento." }; }
+  if (lista.some((o) => inicio < Date.parse(o.fin) && fin > Date.parse(o.inicio))) return { ok: false, estado: 409, error: "Esa hora ya está ocupada. Elige otra.", ocupado: lista };
+  const cuando = textoCuando(inicio);
+  let r;
+  try { r = await moverEvento(env, calendarioId(env, Tienda.NEGOCIO.correo), eventoId, { inicio: new Date(inicio).toISOString(), fin: new Date(fin).toISOString() }); }
+  catch (e) { console.error("Google Calendar mover", e && e.message); return { ok: false, estado: 502, error: "No pudimos cambiar la cita en este momento." }; }
+  if (r.noExiste) return reservarLlamada({ nombre, pais, celular, dia, hora, nota: "Reagendada (la cita anterior ya no estaba en el calendario).", origen }, env);
+  ocupadoGuardado = null;
+  const wa = `https://wa.me/${String(celular || "").replace(/\D/g, "")}`;
+  await telegram(env, [
+    "🔁 <b>LLAMADA REPROGRAMADA</b>",
+    cuandoAntes ? `Antes: ${esc(cuandoAntes)}` : null,
+    `🗓 Ahora: ${esc(cuando)} (hora de Colombia)`,
+    `<b>${esc(nombre)}</b>${pais ? " · " + esc(pais) : ""}`,
+    `📱 ${esc(celular)} · <a href="${esc(wa)}">WhatsApp</a>`,
+    `Cambiada desde ${esc(origen)}. Es la misma cita en el calendario.`,
+  ].filter((x) => x !== null).join("\n"));
+  return { ok: true, inicio: new Date(inicio).toISOString(), cuando, eventoId: r.id };
+}
+
+// Cancela una cita: se borra del calendario y se avisa a Alexander
+async function cancelarLlamada({ eventoId, nombre, celular, cuando = "", motivo = "", origen = "WhatsApp" }, env) {
+  if (!cuentaServicio(env)) return { ok: false, estado: 503, inactiva: true, error: "La agenda en línea no está activa." };
+  try { await borrarEvento(env, calendarioId(env, Tienda.NEGOCIO.correo), eventoId); }
+  catch (e) { console.error("Google Calendar borrar", e && e.message); return { ok: false, estado: 502, error: "No pudimos cancelar la cita en este momento." }; }
+  ocupadoGuardado = null;
+  await telegram(env, [
+    "❌ <b>LLAMADA CANCELADA</b>",
+    cuando ? `🗓 Era: ${esc(cuando)}` : null,
+    `<b>${esc(nombre)}</b> · 📱 ${esc(celular)}`,
+    motivo ? `Motivo: ${esc(motivo)}` : null,
+    `Cancelada desde ${esc(origen)}. Ya se borró del calendario.`,
+  ].filter((x) => x !== null).join("\n"));
+  return { ok: true };
 }
 
 async function agendarLlamada(c, env, request) {
@@ -870,7 +921,7 @@ async function agendarLlamada(c, env, request) {
     if (ni >= 4) return error("Ya tienes llamadas agendadas. Si necesitas otra, escríbenos por WhatsApp.", 429);
     await env.PEDIDOS.put(ki, String(ni + 1), { expirationTtl: 86400 });
   }
-  const r = await reservarLlamada({ nombre, pais, celular, dia, hora, productos, nota, origen: "la página web" }, env);
+  const r = await agendaEnOrden(env, "reservar", { nombre, pais, celular, dia, hora, productos, nota, origen: "la página web" });
   if (r.estado === 409) return json({ ok: false, error: r.error, ocupado: r.ocupado }, 409);
   if (!r.ok) return error(r.error, r.estado || 400);
   return json({ ok: true, inicio: r.inicio });

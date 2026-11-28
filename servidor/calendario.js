@@ -68,3 +68,25 @@ export async function crearEvento(env, calendario, { inicio, fin, titulo, descri
   if (!r.ok) throw new Error(`Evento ${r.status} ${JSON.stringify(d.error || "").slice(0, 200)}`);
   return { id: d.id, enlace: d.htmlLink };
 }
+
+// Mueve una cita a otro horario (la misma cita: no se crea otra). Devuelve { ok, noExiste }
+export async function moverEvento(env, calendario, id, { inicio, fin, descripcion }) {
+  const r = await fetchT(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendario)}/events/${encodeURIComponent(id)}`, {
+    method: "PATCH", headers: { Authorization: `Bearer ${await tokenGoogle(env)}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ start: { dateTime: inicio, timeZone: "America/Bogota" }, end: { dateTime: fin, timeZone: "America/Bogota" }, ...(descripcion ? { description: descripcion } : {}) }),
+  });
+  if (r.status === 404 || r.status === 410) return { ok: false, noExiste: true };
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(`Mover evento ${r.status} ${JSON.stringify(d.error || "").slice(0, 200)}`);
+  return { ok: true, id: d.id || id };
+}
+
+// Borra una cita. Si ya no existía, también cuenta como hecho.
+export async function borrarEvento(env, calendario, id) {
+  const r = await fetchT(`https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calendario)}/events/${encodeURIComponent(id)}`, {
+    method: "DELETE", headers: { Authorization: `Bearer ${await tokenGoogle(env)}` },
+  });
+  if (r.ok || r.status === 404 || r.status === 410) return { ok: true, yaNoExistia: r.status === 404 || r.status === 410 };
+  const d = await r.json().catch(() => ({}));
+  throw new Error(`Borrar evento ${r.status} ${JSON.stringify(d.error || "").slice(0, 200)}`);
+}

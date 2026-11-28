@@ -6,10 +6,11 @@ import { createHmac } from "node:crypto";
 globalThis.caches = { default: { match: async () => undefined, put: async () => {} } };
 const worker = await import("../servidor/index.js");
 const { ConversacionWA } = worker;
-const { ejecutar, paisPorNumero } = await import("../servidor/agente.js");
+const { ejecutar, paisPorNumero, agendaEnOrden } = await import("../servidor/agente.js");
 
 /* ---------- simulaciones ---------- */
 let llamadas = [], guion = [], historial = [], nEnv = 0, enviaFalla = false, ocupadoGoogle = [];
+const calendarioGoogle = new Map(); let nCal = 0; // citas simuladas: id → { start, end, summary }
 const J = (d, s = 200) => new Response(JSON.stringify(d), { status: s, headers: { "content-type": "application/json" } });
 globalThis.fetch = async (url, op = {}) => {
   url = String(url && url.url ? url.url : url);
@@ -27,8 +28,15 @@ globalThis.fetch = async (url, op = {}) => {
   if (url.startsWith("https://open.er-api.com/")) return J({ rates: { COP: 4000 } });
   if (url.startsWith("https://media.prueba/")) return new Response(new Uint8Array(4000));
   if (url === "https://oauth2.googleapis.com/token") return J({ access_token: "g1", expires_in: 3600 });
-  if (url === "https://www.googleapis.com/calendar/v3/freeBusy") return J({ calendars: { "cal@prueba": { busy: ocupadoGoogle } } });
-  if (url.startsWith("https://www.googleapis.com/calendar/v3/calendars/") && metodo === "POST") return J({ id: "ev1", htmlLink: "https://calendar.prueba/ev1" });
+  if (url === "https://www.googleapis.com/calendar/v3/freeBusy") return J({ calendars: { "cal@prueba": { busy: [...ocupadoGoogle, ...[...calendarioGoogle.values()].map((e) => ({ start: e.start, end: e.end }))] } } });
+  if (url.startsWith("https://www.googleapis.com/calendar/v3/calendars/")) {
+    const idEv = decodeURIComponent((url.match(/\/events\/([^/?]+)/) || [])[1] || "");
+    const b = op.body ? JSON.parse(op.body) : {};
+    if (metodo === "POST") { const id = "ev" + (++nCal); calendarioGoogle.set(id, { start: b.start.dateTime, end: b.end.dateTime, summary: b.summary }); return J({ id, htmlLink: "https://calendar.prueba/" + id }); }
+    if (!calendarioGoogle.has(idEv)) return J({ error: { code: 404 } }, 404);
+    if (metodo === "PATCH") { Object.assign(calendarioGoogle.get(idEv), { start: b.start.dateTime, end: b.end.dateTime }); return J({ id: idEv }); }
+    if (metodo === "DELETE") { calendarioGoogle.delete(idEv); return new Response(null, { status: 204 }); }
+  }
   if (url.startsWith("https://lento.prueba/")) throw new TypeError("Network connection lost");
   if (url.startsWith("https://zernio.com/api/v1/whatsapp/media/medjson")) return J({ url: "https://media.prueba/c.ogg" });
   if (url.startsWith("https://zernio.com/api/v1/whatsapp/media/medogg")) { const b = new Uint8Array(8000); b.set([79, 103, 103, 83]); return new Response(b, { headers: { "content-type": "application/octet-stream" } }); }
@@ -65,7 +73,7 @@ async function webhook(env, ev, firma) {
   return worker.default.fetch(new Request("https://ingenieroespuelistico.com/api/whatsapp", { method: "POST", body: cuerpo, headers: { "X-Zernio-Signature": f } }), env, ctx);
 }
 const chat = (env) => env.CONVERSACIONES_WA._inst.get(CID);
-const reiniciar = () => { llamadas = []; guion = []; historial = []; nEnv = 0; enviaFalla = false; };
+const reiniciar = () => { llamadas = []; guion = []; historial = []; nEnv = 0; enviaFalla = false; ocupadoGoogle = []; calendarioGoogle.clear(); nCal = 0; };
 const usoHerramienta = (id, name, input) => ({ content: [{ type: "tool_use", id, name, input }] });
 const responder = (input) => usoHerramienta("tfin", "responder", { ceder: false, avisar: false, resumen: "", ...input });
 const envios = () => llamadas.filter((l) => l.url.includes("zernio.com") && l.metodo === "POST").map((l) => JSON.parse(l.cuerpo));
@@ -421,7 +429,7 @@ await prueba("llamada con Google Calendar: ofrece horarios libres, agenda y la p
   const bloqueadoHasta = Date.now() + 30 * 3600e3;
   ocupadoGoogle = [{ start: new Date(Date.now() - 3600e3).toISOString(), end: new Date(bloqueadoHasta).toISOString() }];
   const h = await ejecutar("horarios_llamada", {}, env, { registro: [] });
-  assert.equal(h.agenda_activa, true); assert.ok(h.horarios.length >= 2);
+  assert.equal(h.agenda_activa, true); assert.ok(h.horarios.length >= 3);
   const instante = (x) => Date.UTC(...x.dia.split("-").map((n, i) => Number(n) - (i === 1 ? 1 : 0)), 5, 0) + x.minutos * 60000;
   assert.ok(h.horarios.every((x) => instante(x) >= bloqueadoHasta), "no ofrece horas ocupadas en el calendario");
   assert.ok(h.horarios.every((x) => typeof x.texto === "string" && x.texto.length > 5));
@@ -437,7 +445,7 @@ await prueba("llamada con Google Calendar: ofrece horarios libres, agenda y la p
   assert.equal(tercera.ok, false); assert.match(tercera.error, /ya tiene llamadas agendadas/);
   // La página web agenda con el mismo núcleo
   const w = await worker.default.fetch(new Request("https://ingenieroespuelistico.com/api/agenda", { method: "POST", headers: { "content-type": "application/json" },
-    body: JSON.stringify({ nombre: "Ana", pais: "Colombia", celular: "+573005556677", dia: h.horarios[1].dia, hora: h.horarios[1].minutos, acepto: true }) }), env, ctx);
+    body: JSON.stringify({ nombre: "Ana", pais: "Colombia", celular: "+573005556677", dia: h.horarios[2].dia, hora: h.horarios[2].minutos, acepto: true }) }), env, ctx);
   const wj = await w.json();
   assert.equal(w.status, 200, JSON.stringify(wj)); assert.equal(wj.ok, true);
   assert.match(telegrams().at(-1), /Agendada desde la página web/);
@@ -512,6 +520,55 @@ await prueba("control de agenda: no puede decir que agendó sin agendar (corrige
   await webhook(env3, evento("message.received", { text: historial[0].message, sender: { phoneNumber: "+" + TEL }, sentAt: historial[0].sentAt }));
   await chat(env3).obj.alarm();
   assert.equal(alModelo().length, 1); assert.match(envios()[0].message, /le agendo una llamada/);
+});
+
+await prueba("agenda: cambiar la fecha mueve la misma cita, cancelar la borra, y dos clientes no quedan en el mismo horario", async () => {
+  const par = await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]);
+  const pem = `-----BEGIN PRIVATE KEY-----\n${Buffer.from(await crypto.subtle.exportKey("pkcs8", par.privateKey)).toString("base64")}\n-----END PRIVATE KEY-----\n`;
+  const google = { GOOGLE_CUENTA_SERVICIO: JSON.stringify({ client_email: "agenda@prueba.iam", private_key: pem }), GOOGLE_CALENDARIO: "cal@prueba" };
+  const env = nuevoEnv(google);
+  const libres = (await ejecutar("horarios_llamada", {}, env, { registro: [] })).horarios;
+  const turno = async (texto, pasos) => {
+    llamadas = []; historial = [{ id: "m" + Math.random(), direction: "incoming", message: texto, sentAt: new Date().toISOString() }];
+    guion = pasos;
+    await webhook(env, evento("message.received", { text: texto, sender: { phoneNumber: "+" + TEL }, sentAt: historial[0].sentAt }));
+    await chat(env).obj.alarm();
+  };
+  // 1) Agenda
+  await turno("llamada, el primero", [usoHerramienta("a1", "agendar_llamada", { nombre: "Pedro", dia: libres[0].dia, minutos: libres[0].minutos }), responder({ mensaje: "Listo, quedó agendada." })]);
+  assert.equal(calendarioGoogle.size, 1);
+  const p1 = await chat(env).st.get("perfil");
+  assert.equal(p1.llamadaEvento.id, "ev1"); assert.equal(p1.llamadaEvento.cuando, libres[0].texto);
+  // 2) Cambia la fecha: se mueve la MISMA cita, no se crea otra
+  await turno("mejor cámbiemela para el otro horario", [usoHerramienta("a2", "agendar_llamada", { nombre: "Pedro", dia: libres[1].dia, minutos: libres[1].minutos }), responder({ mensaje: "Listo, quedó agendada para el nuevo horario." })]);
+  assert.match(alModelo()[0].messages[0].content, new RegExp("Llamada agendada con Alexander: " + libres[0].texto.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.ok(llamadas.some((l) => l.metodo === "PATCH" && l.url.endsWith("/events/ev1")), "mueve la cita ev1");
+  assert.ok(!llamadas.some((l) => l.metodo === "POST" && /\/events$/.test(l.url)), "no crea otra cita");
+  assert.equal(calendarioGoogle.size, 1);
+  const inicio1 = Date.UTC(...libres[1].dia.split("-").map((n, i) => Number(n) - (i === 1 ? 1 : 0)), 5, 0) + libres[1].minutos * 60000;
+  assert.equal(Date.parse(calendarioGoogle.get("ev1").start), inicio1);
+  assert.match(telegrams().join("\n"), /LLAMADA REPROGRAMADA[\s\S]*Antes:[\s\S]*Ahora:/);
+  assert.equal((await chat(env).st.get("perfil")).llamadaEvento.cuando, libres[1].texto);
+  // 3) Cancela: se borra del calendario
+  await turno("ya no quiero la llamada", [usoHerramienta("a3", "cancelar_llamada", { motivo: "ya compró" }), responder({ mensaje: "Listo, quedó cancelada." })]);
+  assert.equal(calendarioGoogle.size, 0);
+  assert.match(telegrams().join("\n"), /LLAMADA CANCELADA[\s\S]*ya compró/);
+  assert.equal((await chat(env).st.get("perfil")).llamadaEvento, null);
+
+  // 4) Dos clientes distintos piden el mismo horario al mismo tiempo: solo uno lo obtiene
+  reiniciar();
+  const env2 = nuevoEnv(google);
+  const h = (await ejecutar("horarios_llamada", {}, env2, { registro: [] })).horarios[0];
+  const [a, b] = await Promise.all([
+    agendaEnOrden(env2, "reservar", { nombre: "Ana", pais: "Colombia", celular: "+573001111111", dia: h.dia, hora: h.minutos }),
+    agendaEnOrden(env2, "reservar", { nombre: "Luis", pais: "Colombia", celular: "+573002222222", dia: h.dia, hora: h.minutos }),
+  ]);
+  assert.deepEqual([a.ok, b.ok].sort(), [false, true], "solo uno queda agendado");
+  assert.equal([a, b].find((x) => !x.ok).estado, 409);
+  assert.equal(calendarioGoogle.size, 1);
+  // Y al otro cliente ya no se le ofrece ese horario
+  const otra = await ejecutar("horarios_llamada", {}, env2, { registro: [] });
+  assert.ok(!otra.horarios.some((x) => x.dia === h.dia && x.minutos === h.minutos));
 });
 
 await prueba("herramientas: mínimo, regalo, colores, oficina, internacional y EE. UU.", async () => {
