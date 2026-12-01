@@ -68,6 +68,41 @@ function enHorario(ms) {
   return (dia >= 1 && dia <= 5 && h >= 8 && h < 19) || (dia === 6 && h >= 8 && h < 14);
 }
 
+// ---- Saludo: solo al empezar la conversación (primer mensaje o tras 12 h sin escribirle), según la hora ----
+const SALUDO_HORAS = 12;
+export function saludoSegunHora(ms) {
+  const h = new Date(ms - 5 * 3600e3).getUTCHours();
+  return h < 12 ? "Buenos días" : h < 18 ? "Buenas tardes" : "Buenas noches";
+}
+const SALUDO_INICIO = /^[\s¡!]*(hola+|buen[oa]s+(?!\s+(noticias|nuevas))(\s+(d[ií]as?|tardes|noches))?|buen\s+d[ií]a|saludos)(?![a-záéíóúñ])[\s,.!¡]*/i;
+const VOCATIVO = /^(mi\s+(amig[oa]|estimad[oa]|herman[oa]|socio|rey)|amig[oa]|don\s+[a-záéíóúñ]+|doña\s+[a-záéíóúñ]+|señora?|patr[oó]n|caballero)(?![a-záéíóúñ])[\s,.!¡]*/i;
+const mayuscula = (t) => t.replace(/^([¿¡]?)(\S)/, (_, s, c) => s + c.toUpperCase());
+// Quita el saludo del comienzo ("Buenas tardes mi amigo, le cuento…" → "Le cuento…"). Si el mensaje era solo
+// el saludo, devuelve el original (o "" con soloSaludoVacio, para armar la presentación).
+export function quitarSaludo(t, soloSaludoVacio = false) {
+  const m = String(t || "").match(SALUDO_INICIO);
+  if (!m) return String(t || "");
+  const resto = t.slice(m[0].length).replace(VOCATIVO, "").replace(/^\s+/, "");
+  return resto ? mayuscula(resto) : soloSaludoVacio ? "" : t;
+}
+// "Buenas tardes" a las 8 de la mañana → "Buenos días"
+const corregirSaludo = (t, saludo) => String(t || "").replace(/^([\s¡!]*)buen[oa]s\s+(d[ií]as?|tardes|noches)/i, (_, p) => p + saludo);
+
+// ---- Nunca decir que no vendemos algo: si no lo sabe, pasa el chat a Alexander con esta frase ----
+export const NO_SE = "Soy IA y como no tengo esta información, enseguida le paso este chat a Alexander.";
+const NIEGA = /(^|[^a-záéíóúñ])(no (lo |la |los |las |le |les )?(vendemos|manejamos|trabajamos|comercializamos|ofrecemos|fabricamos|distribuimos|tenemos|contamos con|disponemos de|hacemos)|(solo|solamente|[uú]nicamente) (vendemos|manejamos|trabajamos|fabricamos|ofrecemos|comercializamos|tenemos)|nos dedicamos (solo|solamente|[uú]nicamente|exclusivamente)|no (es|son) (algo|un producto|productos) que (vendamos|manejemos|tengamos))(?![a-záéíóúñ])/i;
+// Reglas del negocio que sí se dicen en negativo (no son productos): descuentos, mínimo, envíos a EE. UU. o Canadá…
+const REGLA_OK = /descuent|rebaj|negoci|precio especial|env[ií]|despach|estados unidos|ee\.? ?uu|canad|domingo|festivo|m[ií]nimo|menos de|contraentrega|fecha de entrega|cr[eé]dito|fiad/i;
+export function niegaProducto(t) {
+  return String(t || "").replace(/como no tengo esta informaci[oó]n/gi, "").split(/[.!?\n]+/).some((f) => NIEGA.test(f) && !REGLA_OK.test(f));
+}
+const dijoNoSe = (t) => /como no tengo esta informaci[oó]n/i.test(String(t || ""));
+
+// ---- Largo: los clientes casi no leen ----
+const MAX_LINEAS = 8, MAX_CARACTERES = 650;
+const lineasDe = (t) => String(t || "").split("\n").filter((x) => x.trim()).length;
+export const mensajeLargo = (t) => lineasDe(t) > MAX_LINEAS || String(t || "").length > MAX_CARACTERES;
+
 const PREFIJOS = [
   ["1809", "DO", "República Dominicana"], ["1829", "DO", "República Dominicana"], ["1849", "DO", "República Dominicana"],
   ["1787", "PR", "Puerto Rico"], ["1939", "PR", "Puerto Rico"],
@@ -408,6 +443,10 @@ async function atender(ev, env, s) {
   const ahora = Date.now();
   const campana = ((m.metadata || {}).ad || {}).campaignName || (conv.adAttribution || {}).campaignName || "";
   const previo = hist.some((x) => tiempoDe(x) < ahora - 2 * DIA * 1000);
+  // Saluda solo al empezar: primera respuesta, o si el negocio no le escribe hace más de 12 horas
+  const ultSalida = hist.filter((x) => x.direction === "outgoing").map(tiempoDe).reduce((a, b) => Math.max(a, b), 0);
+  const saludar = primera || !ultSalida || ahora - ultSalida > SALUDO_HORAS * 3600e3;
+  const saludo = saludoSegunHora(ahora);
   const fotosYa = Object.fromEntries(Object.entries((await s.get("fotosEnviadas")) || {}).filter(([, t]) => ahora - t < FOTOS_DIAS * DIA * 1000));
   const fotosMsg = (await s.get("fotosMsg")) || {}; // id del mensaje de WhatsApp → producto de la foto
   const nombreProd = (id) => (H.Tienda.PRODUCTOS.find((p) => p.id === id) || {}).nombre || id;
@@ -423,6 +462,7 @@ Hora actual en Colombia: ${horaCO(ahora)} (${enHorario(ahora) ? "dentro" : "FUER
 - País por el número: ${pais.nombre}
 - ¿Ya había escrito antes?: ${previo ? "sí, tiene historial con el negocio" : "no, parece cliente nuevo"}
 - Primera respuesta tuya en este chat: ${primera ? "sí (preséntate)" : "no"}
+- Saludo en esta respuesta: ${saludar ? `sí, una sola vez al inicio: "${saludo}"` : "NO (ya están conversando: ve directo a la respuesta, aunque el cliente salude)"}
 - Llamada agendada con Alexander: ${(() => { const e = perfilAntes.llamadaEvento; return e && Date.parse(e.inicio) > Date.now() - 15 * 60000 ? `${e.cuando} (si quiere cambiarla: horarios_llamada y agendar_llamada con la nueva hora, se mueve la misma cita; si ya no la quiere: cancelar_llamada)` : "ninguna"; })()}
 - Fotos ya enviadas en este chat: ${fotosTexto || "ninguna"}
 - Pedidos de este cliente (buscados por su número de WhatsApp): ${susPedidos.length ? "\n" + susPedidos.map((x) => "  • " + x).join("\n") : "ninguno registrado con este número"}
@@ -438,10 +478,20 @@ Responde al último turno del cliente. Usa las herramientas para cualquier preci
 
   // Enviar
   let texto = String(decision.mensaje || "").trim().slice(0, 1500);
+  // Saludo: si ya están conversando, se quita aunque el modelo lo ponga; si toca saludar, según la hora
+  texto = saludar ? corregirSaludo(texto, saludo) : quitarSaludo(texto);
+  // Si dijo que no tiene la información, el chat pasa a Alexander aunque el modelo olvide marcar ceder
+  if (dijoNoSe(texto) && !decision.ceder) {
+    decision.ceder = true;
+    decision.motivo_cesion = decision.motivo_cesion || `No tenía la información${decision.resumen ? ": " + decision.resumen : ""}`;
+  }
   // En el primer mensaje del chat siempre se presenta como asistente con IA, aunque el modelo lo olvide
   // Aviso obligatorio de IA al inicio de cada chat (política de uso de Anthropic): si falta, se agrega
   const avisaIA = (t) => /\(IA\)|\bIA\b|inteligencia artificial/i.test(t);
-  if (primera && texto && !texto.toLowerCase().includes(N.toLowerCase())) texto = `Le habla *${N}* 👩‍💼, la asistente virtual de Alexander (IA).\n${texto}`;
+  if (primera && texto && !texto.toLowerCase().includes(N.toLowerCase())) {
+    const resto = quitarSaludo(texto, true);
+    texto = `${saludo} mi amigo, le habla *${N}* 👩‍💼, la asistente virtual de Alexander (IA).\n${resto || "¿En qué le puedo ayudar?"}`;
+  }
   else if (primera && texto && !avisaIA(texto)) { const i = texto.toLowerCase().indexOf(N.toLowerCase()); texto = texto.slice(0, i + N.length) + " (IA)" + texto.slice(i + N.length); }
   // Fotos: no se repiten las ya enviadas en este chat, salvo que el cliente las pida de nuevo (reenviar_fotos)
   const pedidas = [...new Set((decision.fotos || []).filter((id) => H.Tienda.PRODUCTOS.some((p) => p.id === id)))];
@@ -749,7 +799,7 @@ const HERRAMIENTAS = [
     input_schema: { type: "object", properties: { motivo: { type: "string", description: "Una línea, si el cliente dijo por qué" } } } },
   { name: "responder", description: "Respuesta final para el cliente. Llámala siempre al terminar.",
     input_schema: { type: "object", required: ["mensaje", "ceder", "avisar", "resumen"], properties: {
-      mensaje: { type: "string", description: "Un solo mensaje de WhatsApp para el cliente: máximo 8 líneas cortas; opciones y precios en lista con \"- \"" },
+      mensaje: { type: "string", description: "Un solo mensaje de WhatsApp, corto: solo lo que preguntó el cliente, máximo 4 líneas (hasta 7 si es una lista de productos o precios, con \"- \"). Saluda solo si CLIENTE lo indica" },
       fotos: { type: "array", items: { type: "string" }, description: "ids de productos cuya foto enviar después del mensaje (máximo 4). No incluyas las ya enviadas en este chat" },
       reenviar_fotos: { type: "boolean", description: "true solo si el cliente pide ver otra vez fotos que ya se le enviaron" },
       ceder: { type: "boolean" }, motivo_cesion: { type: "string" },
@@ -782,27 +832,46 @@ async function pensar(env, sistema, pedido, ctx) {
     const usos = (res.content || []).filter((b) => b.type === "tool_use");
     const fin = usos.find((u) => u.name === "responder");
     if (fin) {
-      const r = fin.input || {};
-      // Control: no puede decir que agendó una llamada si agendar_llamada no funcionó en esta respuesta
-      if (afirmaLlamada(String(r.mensaje || "")) && !ctx.llamada) {
-        if (!revisado && !ultima) {
-          revisado = true;
-          if (ctx.registro) ctx.registro.push("control: dijo que la llamada quedó agendada sin usar agendar_llamada; se le pidió hacerlo");
-          mensajes.push({ role: "assistant", content: res.content });
-          const resultados = [];
-          for (const u of usos) {
-            if (u.id === fin.id) { resultados.push({ type: "tool_result", tool_use_id: u.id, is_error: true,
-              content: "NO ENVIADO: dices que la llamada quedó agendada, pero no usaste agendar_llamada. Si el cliente ya eligió día y hora, usa agendar_llamada ahora (con dia y minutos de horarios_llamada, o con preferencia si la agenda no está activa). Si aún no ha elegido, usa horarios_llamada y ofrécele los horarios. Después responde." }); continue; }
-            const salida = await ejecutar(u.name, u.input || {}, env, ctx).catch(() => ({ ok: false, error: "Falla temporal de la herramienta." }));
-            resultados.push({ type: "tool_result", tool_use_id: u.id, content: JSON.stringify(salida) });
-          }
-          mensajes.push({ role: "user", content: resultados });
-          continue;
+      const r = fin.input || {}, msg = String(r.mensaje || "");
+      // Controles antes de enviar. Si algo falla, se le devuelve UNA vez al modelo para que corrija.
+      const fallas = [];
+      // 1) No puede decir que agendó una llamada si agendar_llamada no funcionó en esta respuesta
+      if (afirmaLlamada(msg) && !ctx.llamada) fallas.push({ clave: "llamada",
+        registro: "control: dijo que la llamada quedó agendada sin usar agendar_llamada; se le pidió hacerlo",
+        texto: "NO ENVIADO: dices que la llamada quedó agendada, pero no usaste agendar_llamada. Si el cliente ya eligió día y hora, usa agendar_llamada ahora (con dia y minutos de horarios_llamada, o con preferencia si la agenda no está activa). Si aún no ha elegido, usa horarios_llamada y ofrécele los horarios. Después responde." });
+      // 2) Nunca dice que no vendemos o no tenemos algo: si no está en los datos, pasa el chat a Alexander
+      if (niegaProducto(msg)) fallas.push({ clave: "niega",
+        registro: "control: dijo que no vendemos o no tenemos algo; se le pidió pasar el chat a Alexander",
+        texto: `NO ENVIADO: le dices al cliente que no vendemos, no manejamos o no tenemos algo. Nunca lo digas: el catálogo cambia y Alexander puede tenerlo. Si es un producto, medida, color o dato que no está en DATOS DE LA TIENDA, responde exactamente "${NO_SE}" con ceder = true y motivo_cesion "no tengo la información: " + lo que preguntó. Si es una regla del negocio (mínimo de 12 pares, sin descuentos, sin envío a Estados Unidos o Canadá) o no estabas hablando de un producto, reescribe esa frase sin esas palabras.` });
+      // 3) Corto: los clientes casi no leen
+      if (mensajeLargo(msg)) fallas.push({ clave: "largo",
+        registro: `control: mensaje largo (${lineasDe(msg)} líneas, ${msg.length} caracteres); se le pidió acortarlo`,
+        texto: "NO ENVIADO: el mensaje es muy largo y estos clientes casi no leen. Responde solo lo que preguntó el cliente, sin relleno y sin repetir lo ya dicho: máximo 4 líneas, o hasta 7 si es una lista de productos o precios." });
+      if (fallas.length && !revisado && !ultima) {
+        revisado = true;
+        if (ctx.registro) for (const f of fallas) ctx.registro.push(f.registro);
+        mensajes.push({ role: "assistant", content: res.content });
+        const resultados = [];
+        for (const u of usos) {
+          if (u.id === fin.id) { resultados.push({ type: "tool_result", tool_use_id: u.id, is_error: true, content: fallas.map((f) => f.texto).join("\n\n") }); continue; }
+          const salida = await ejecutar(u.name, u.input || {}, env, ctx).catch(() => ({ ok: false, error: "Falla temporal de la herramienta." }));
+          resultados.push({ type: "tool_result", tool_use_id: u.id, content: JSON.stringify(salida) });
         }
+        mensajes.push({ role: "user", content: resultados });
+        continue;
+      }
+      // Si insiste: mensaje seguro (la llamada se le pasa a Alexander; lo que no sabe, también)
+      if (fallas.some((f) => f.clave === "llamada")) {
         if (ctx.registro) ctx.registro.push("control: no logró agendar; se le pasa la solicitud a Alexander");
         return { ...r, mensaje: "Listo mi amigo, ya le pasé su solicitud de llamada a Alexander para que le confirme el día y la hora.", avisar: true,
           motivo_aviso: "El cliente pidió una llamada y no quedó agendada automáticamente: confírmale día y hora" };
       }
+      if (fallas.some((f) => f.clave === "niega")) {
+        if (ctx.registro) ctx.registro.push("control: insistió en decir que no vendemos algo; se le pasa el chat a Alexander");
+        return { ...r, mensaje: NO_SE, fotos: [], ceder: true, avisar: false,
+          motivo_cesion: `No tenía la información${r.resumen ? ": " + r.resumen : ""}` };
+      }
+      if (fallas.length && ctx.registro) ctx.registro.push("control: siguió largo; se envía así");
       return r;
     }
     if (!usos.length) throw new Error("El modelo no usó herramientas");
