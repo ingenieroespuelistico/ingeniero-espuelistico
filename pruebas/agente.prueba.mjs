@@ -10,6 +10,7 @@ const { ejecutar, paisPorNumero, agendaEnOrden, saludoSegunHora, quitarSaludo, n
 
 /* ---------- simulaciones ---------- */
 let llamadas = [], guion = [], historial = [], nEnv = 0, enviaFalla = false, ocupadoGoogle = [];
+let stc = { n: 0, tx: new Map(), crear: null, alConsultar: null }; // transacciones simuladas de Sistecrédito
 const calendarioGoogle = new Map(); let nCal = 0; // citas simuladas: id → { start, end, summary }
 const J = (d, s = 200) => new Response(JSON.stringify(d), { status: s, headers: { "content-type": "application/json" } });
 globalThis.fetch = async (url, op = {}) => {
@@ -36,6 +37,22 @@ globalThis.fetch = async (url, op = {}) => {
     if (!calendarioGoogle.has(idEv)) return J({ error: { code: 404 } }, 404);
     if (metodo === "PATCH") { Object.assign(calendarioGoogle.get(idEv), { start: b.start.dateTime, end: b.end.dateTime }); return J({ id: idEv }); }
     if (metodo === "DELETE") { calendarioGoogle.delete(idEv); return new Response(null, { status: 204 }); }
+  }
+  // Pasarela de Sistecrédito (api.credinet.co/pay)
+  if (url === "https://api.credinet.co/pay/create" && metodo === "POST") {
+    if (stc.crear) return J(stc.crear.cuerpo, stc.crear.estado);
+    const b = JSON.parse(op.body), id = (++stc.n).toString(16).padStart(24, "0");
+    const data = { _id: id, invoice: b.invoice, storeId: op.headers.ApplicationKey, vendorId: op.headers.ApplicationToken, description: b.description,
+      transactionStatus: "PendingForPaymentMethod", currency: "COP", value: b.value, paymentMethodResponse: { transactionId: id, statusResponse: "PendingForPaymentMethod", codeResponse: "3" } };
+    stc.tx.set(id, data);
+    return J({ function: "/checkout/create/transaction", errorCode: 0, message: "Petición realizada con éxito", country: "co", data });
+  }
+  if (url.startsWith("https://api.credinet.co/pay/GetTransactionResponse")) {
+    const id = new URL(url).searchParams.get("transactionId"), t = stc.tx.get(id);
+    if (!t) return J({ errorCode: 1, message: "Transacción no encontrada", data: null }, 400);
+    if (stc.alConsultar) stc.alConsultar(t);
+    else if (t.transactionStatus === "PendingForPaymentMethod") Object.assign(t, { transactionStatus: "Pending", paymentMethodResponse: { ...t.paymentMethodResponse, statusResponse: "Pending", paymentRedirectUrl: "https://pagos.sistecredito.prueba/c/" + id } });
+    return J({ function: "/checkout/transaction", errorCode: 0, message: "", country: "co", data: structuredClone(t) });
   }
   if (url.startsWith("https://lento.prueba/")) throw new TypeError("Network connection lost");
   if (url.startsWith("https://zernio.com/api/v1/whatsapp/media/medjson")) return J({ url: "https://media.prueba/c.ogg" });
@@ -85,7 +102,7 @@ async function webhook(env, ev, firma) {
   return worker.default.fetch(new Request("https://ingenieroespuelistico.com/api/whatsapp", { method: "POST", body: cuerpo, headers: { "X-Zernio-Signature": f } }), env, ctx);
 }
 const chat = (env) => env.CONVERSACIONES_WA._inst.get(CID);
-const reiniciar = () => { llamadas = []; guion = []; historial = []; nEnv = 0; enviaFalla = false; ocupadoGoogle = []; calendarioGoogle.clear(); nCal = 0; };
+const reiniciar = () => { llamadas = []; guion = []; historial = []; nEnv = 0; enviaFalla = false; ocupadoGoogle = []; calendarioGoogle.clear(); nCal = 0; stc = { n: 0, tx: new Map(), crear: null, alConsultar: null }; };
 const usoHerramienta = (id, name, input) => ({ content: [{ type: "tool_use", id, name, input }] });
 const responder = (input) => usoHerramienta("tfin", "responder", { ceder: false, avisar: false, resumen: "", ...input });
 const envios = () => llamadas.filter((l) => l.url.includes("zernio.com") && l.metodo === "POST").map((l) => JSON.parse(l.cuerpo));
@@ -896,6 +913,134 @@ await prueba("diagnóstico con revisar=1 prueba el envío desde adentro del agen
   assert.equal(r.configurado.ENVIA_TOKEN, true);
   assert.match(r.pruebaEnVivo.envio.colombia, /funciona: \$16\.000 a Medellín/);
   assert.ok(Array.isArray(r.pruebaEnVivo.envio.detalle));
+});
+
+/* ---------- Sistecrédito ---------- */
+const envSTC = (extra = {}) => nuevoEnv({ STC_SUSCRIPCION: "sub-prueba", STC_TIENDA: "tienda1", STC_VENDEDOR: "vend1", STC_AMBIENTE: "Production", ...extra });
+const CLIENTE_STC = { nombre: "Pedro Pérez Gómez", documento: "1110222333", celular: "+573001112233", correo: "pedro@correo.co", departamento: "Antioquia", ciudad: "Medellín", direccion: "Cra 1 # 2-3" };
+const pedidoSTC = (env, cambios = {}) => worker.default.fetch(new Request("https://ingenieroespuelistico.com/api/pedido", {
+  method: "POST", headers: { "content-type": "application/json", Origin: "https://ingenieroespuelistico.com", "CF-Connecting-IP": "181.1.2.3" },
+  body: JSON.stringify({ pedido: [{ producto: "acrilica", medida: 40, presentacion: "bolsa", cantidad: 24 }], pago: "sistecredito", acepto: true, cliente: CLIENTE_STC, ...cambios }) }), env, ctx);
+const avisoSTC = (env, cuerpo) => worker.default.fetch(new Request("https://ingenieroespuelistico.com/api/sistecredito/confirmacion", {
+  method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(cuerpo) }), env, ctx);
+const estadoSTC = (env, id, pedido) => worker.default.fetch(new Request(`https://ingenieroespuelistico.com/api/estado?stc=${id}&pedido=${pedido}`), env, ctx);
+const pedidoGuardado = async (env, id) => JSON.parse(await env.PEDIDOS.get(`pedido:${id}`));
+const crearSTC = () => llamadas.find((l) => l.url === "https://api.credinet.co/pay/create");
+
+await prueba("Sistecrédito: crea la transacción, espera el enlace y deja el pedido por pagar", async () => {
+  const env = envSTC();
+  const r = await (await pedidoSTC(env)).json();
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.match(r.url, /^https:\/\/pagos\.sistecredito\.prueba\/c\//, "lleva al cliente al enlace que dio Sistecrédito");
+  const c = crearSTC(), b = JSON.parse(c.cuerpo);
+  assert.equal(b.invoice, r.pedido); assert.equal(b.value, r.total); assert.equal(b.currency, "COP");
+  assert.deepEqual(b.paymentMethod, { paymentMethodId: 2, bankCode: 1, userType: 0 });
+  assert.equal(b.sandbox.isActive, false);
+  assert.equal(b.urlConfirmation, "https://ingenieroespuelistico.com/api/sistecredito/confirmacion");
+  assert.equal(b.urlResponse, "https://ingenieroespuelistico.com/gracias.html");
+  assert.equal(b.methodConfirmation, "POST");
+  assert.deepEqual(b.client, { docType: "CC", document: "1110222333", name: "Pedro", lastName: "Pérez Gómez", email: "pedro@correo.co", indCountry: "57",
+    phone: "3001112233", country: "co", city: "Medellín", address: "Cra 1 # 2-3", ipAddress: "181.1.2.3" });
+  assert.equal(c.cabeceras.SCOrigen, "Production"); assert.equal(c.cabeceras.country, "co");
+  assert.equal(c.cabeceras.ApplicationKey, "tienda1"); assert.equal(c.cabeceras.ApplicationToken, "vend1"); assert.equal(c.cabeceras["Ocp-Apim-Subscription-Key"], "sub-prueba");
+  const p = await pedidoGuardado(env, r.pedido);
+  assert.equal(p.metodo, "sistecredito"); assert.equal(p.etapa, "por_pagar"); assert.ok(p.stcId); assert.equal(p.total, r.total);
+  assert.ok(await env.PEDIDOS.get(`abierto:${r.pedido}`), "queda como carrito abierto hasta que pague");
+});
+
+await prueba("Sistecrédito: el aviso se verifica consultando la transacción; aprobado → por despachar y un aviso por Telegram", async () => {
+  const env = envSTC();
+  const r = await (await pedidoSTC(env)).json();
+  const id = (await pedidoGuardado(env, r.pedido)).stcId;
+  // Aviso que dice "Approved" pero Sistecrédito aún no lo aprueba: no se marca nada
+  llamadas = [];
+  let a = await avisoSTC(env, { _id: id, invoice: r.pedido, transactionStatus: "Approved", value: r.total });
+  assert.equal(a.status, 200);
+  assert.ok(llamadas.some((l) => l.url.includes("GetTransactionResponse")), "consulta la transacción antes de creer el aviso");
+  assert.equal((await pedidoGuardado(env, r.pedido)).etapa, "por_pagar"); assert.equal(telegrams().length, 0);
+  // Transacción que no existe: se ignora (sin reintentos)
+  a = await avisoSTC(env, { _id: "ffffffffffffffffffffffff", invoice: r.pedido, transactionStatus: "Approved" });
+  assert.equal(a.status, 200);
+  // Sistecrédito aprueba
+  Object.assign(stc.tx.get(id), { transactionStatus: "Approved", paymentMethodResponse: { statusResponse: "Approved", authorizationCode: "A77" } });
+  a = await avisoSTC(env, { _id: id, invoice: r.pedido, transactionStatus: "Approved" });
+  assert.equal(a.status, 200);
+  const p = await pedidoGuardado(env, r.pedido);
+  assert.equal(p.etapa, "por_despachar"); assert.equal(p.pagos[0].medio, "sistecredito"); assert.equal(p.pagos[0].estado, "approved");
+  assert.match(p.historial.at(-1).texto, /^Sistecrédito: pago/);
+  assert.equal(telegrams().length, 1);
+  assert.match(telegrams()[0], /PAGO APROBADO · SISTECRÉDITO/); assert.match(telegrams()[0], /autorización A77/); assert.ok(!/PRUEBA/.test(telegrams()[0]));
+  await avisoSTC(env, { _id: id, invoice: r.pedido, transactionStatus: "Approved" });
+  assert.equal(telegrams().length, 1, "no repite el aviso");
+  assert.equal(await env.PEDIDOS.get(`abierto:${r.pedido}`), null, "ya no es carrito abandonado");
+});
+
+await prueba("Sistecrédito: página de gracias, ambiente de pruebas y valor distinto", async () => {
+  const env = envSTC({ STC_AMBIENTE: "Staging", STC_SIMULAR: "Approved", SALUD_CLAVE: "c9" });
+  const r = await (await pedidoSTC(env)).json();
+  assert.deepEqual(JSON.parse(crearSTC().cuerpo).sandbox, { isActive: true, status: "Approved" });
+  assert.equal(crearSTC().cabeceras.SCOrigen, "Staging");
+  const id = (await pedidoGuardado(env, r.pedido)).stcId;
+  let e = await (await estadoSTC(env, id, r.pedido)).json();
+  assert.equal(e.estado, "pending", "mientras Sistecrédito no confirma");
+  stc.tx.get(id).transactionStatus = "Approved";
+  e = await (await estadoSTC(env, id, r.pedido)).json();
+  assert.equal(e.ok, true); assert.equal(e.estado, "approved"); assert.equal(e.total, r.total); assert.equal(e.medio, "sistecredito");
+  assert.ok(e.resumen.productos.length, "muestra el resumen del pedido");
+  assert.match(telegrams()[0], /PRUEBA \(ambiente Staging\)/);
+  assert.equal((await estadoSTC(env, id, "IE-20261201-AAAAAA")).status, 404, "otro pedido no puede ver este pago");
+  const salud = await (await worker.default.fetch(new Request("https://ingenieroespuelistico.com/api/salud?clave=c9"), env, ctx)).json();
+  assert.equal(salud.sistecredito, "Staging"); assert.equal(salud.secretos.STC_SUSCRIPCION, true);
+  // Si Sistecrédito aprueba un valor distinto al del pedido: no se marca pagado y se avisa
+  reiniciar();
+  const env2 = envSTC();
+  const r2 = await (await pedidoSTC(env2)).json();
+  const id2 = (await pedidoGuardado(env2, r2.pedido)).stcId;
+  Object.assign(stc.tx.get(id2), { transactionStatus: "Approved", value: r2.total - 1000 });
+  await avisoSTC(env2, { _id: id2, invoice: r2.pedido });
+  assert.equal((await pedidoGuardado(env2, r2.pedido)).etapa, "por_pagar");
+  assert.match(telegrams()[0], /VALOR DISTINTO/);
+});
+
+await prueba("Sistecrédito: si no abre, el cliente ve un mensaje claro y no queda pedido", async () => {
+  const env = envSTC();
+  stc.crear = { estado: 400, cuerpo: { errorCode: 738, message: "738 - Ya existe una transacción activa para esta factura", data: null } };
+  let res = await pedidoSTC(env), r = await res.json();
+  assert.equal(res.status, 502); assert.match(r.error, /Ya hay una solicitud de pago en curso/);
+  stc.crear = null;
+  stc.alConsultar = (t) => Object.assign(t, { transactionStatus: "Rejected", paymentMethodResponse: { statusResponse: "Rejected", codeResponse: "802", description: "Valor menor al mínimo" } });
+  res = await pedidoSTC(env); r = await res.json();
+  assert.equal(res.status, 502); assert.match(r.error, /menor al mínimo que financia Sistecrédito/);
+  assert.equal((await env.PEDIDOS.list({ prefix: "pedido:" })).keys.length, 0, "no se guarda pedido sin enlace de pago");
+  res = await pedidoSTC(nuevoEnv());
+  assert.equal(res.status, 503, "sin claves en Cloudflare no se ofrece");
+  r = await (await pedidoSTC(env, { cliente: { ...CLIENTE_STC, correo: "" } })).json();
+  assert.match(r.error, /escribe tu correo/);
+  r = await (await pedidoSTC(env, { cliente: { ...CLIENTE_STC, documento: "CE12345" } })).json();
+  assert.match(r.error, /número de cédula/);
+});
+
+await prueba("Sistecrédito: si el aviso no llega, la tarea programada lo registra; si no pagó, el aviso de carrito dice por qué", async () => {
+  const programada = async (env) => { const t = []; await worker.default.scheduled({ cron: "*/20 * * * *" }, env, { waitUntil: (p) => t.push(p) }); await Promise.all(t); };
+  const env = envSTC();
+  const r = await (await pedidoSTC(env)).json();
+  const id = (await pedidoGuardado(env, r.pedido)).stcId;
+  stc.tx.get(id).transactionStatus = "Approved";
+  await env.PEDIDOS.put(`abierto:${r.pedido}`, "1", { metadata: { f: new Date(Date.now() - 20 * 60000).toISOString(), c: CLIENTE_STC.celular } });
+  await programada(env);
+  assert.equal((await pedidoGuardado(env, r.pedido)).etapa, "por_despachar");
+  assert.match(telegrams()[0], /PAGO APROBADO · SISTECRÉDITO/);
+  reiniciar();
+  const env2 = envSTC();
+  const r2 = await (await pedidoSTC(env2)).json();
+  const id2 = (await pedidoGuardado(env2, r2.pedido)).stcId;
+  stc.tx.get(id2).transactionStatus = "Abandoned";
+  await env2.PEDIDOS.put(`abierto:${r2.pedido}`, "1", { metadata: { f: new Date(Date.now() - 70 * 60000).toISOString(), c: CLIENTE_STC.celular } });
+  await programada(env2);
+  const p2 = await pedidoGuardado(env2, r2.pedido);
+  assert.equal(p2.etapa, "por_pagar"); assert.equal(p2.pagos[0].detalle, "Abandoned");
+  assert.match(telegrams()[0], /CARRITO SIN PAGAR/); assert.match(telegrams()[0], /Sistecrédito \(a cuotas\)/);
+  assert.match(telegrams()[0], /abandonó la solicitud de crédito/);
 });
 
 await prueba("país por número", async () => {

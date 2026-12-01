@@ -180,13 +180,13 @@
       };
     });
   }
-  const NOMBRES_CONEXION = { mercadoPago: "Mercado Pago", paypal: "PayPal", envia: "Envia (cotizaciones)", telegram: "Telegram (avisos)", googleCalendar: "Google Calendar (agenda)", vozIA: "Notas de voz (IA)", turnstile: "Turnstile (anti-robots)", correo: "Correo al cliente" };
+  const NOMBRES_CONEXION = { mercadoPago: "Mercado Pago", paypal: "PayPal", sistecredito: "Sistecrédito", envia: "Envia (cotizaciones)", telegram: "Telegram (avisos)", googleCalendar: "Google Calendar (agenda)", vozIA: "Notas de voz (IA)", turnstile: "Turnstile (anti-robots)", correo: "Correo al cliente" };
   async function revisarConexiones() {
     const caja = $("#conexiones");
     caja.innerHTML = `<p class="vacio">Revisando…</p>`;
     try {
       const c = (await api("conexiones")).conexiones;
-      const extra = (k, x) => k === "mercadoPago" && x.ok ? (x.cuentaDePrueba ? " · cuenta de PRUEBA" : " · cuenta real") : k === "paypal" && x.ok ? ` · ${x.modo}` : k === "googleCalendar" && x.ok ? ` · ${x.calendario}` : k === "telegram" && x.ok && x.bot ? ` · @${x.bot}` : "";
+      const extra = (k, x) => k === "mercadoPago" && x.ok ? (x.cuentaDePrueba ? " · cuenta de PRUEBA" : " · cuenta real") : k === "paypal" && x.ok ? ` · ${x.modo}` : k === "sistecredito" && x.ambiente ? ` · ${x.ambiente === "Production" ? "cobros reales" : "PRUEBAS (Staging)"}` : k === "googleCalendar" && x.ok ? ` · ${x.calendario}` : k === "telegram" && x.ok && x.bot ? ` · @${x.bot}` : "";
       caja.innerHTML = `<ul class="linea-tiempo">${Object.keys(NOMBRES_CONEXION).filter((k) => c[k]).map((k) => `<li>${c[k].ok ? "✅" : "❌"} <b>${esc(NOMBRES_CONEXION[k])}</b>${esc(extra(k, c[k]))}${!c[k].ok && (c[k].error || c[k].estado) ? `<small>${esc(c[k].error || "Error " + c[k].estado)}</small>` : ""}</li>`).join("")}</ul><p class="ayuda">Versión del servidor: ${esc(c.version)}</p>`;
     } catch (e) { caja.innerHTML = `<p class="vacio">${esc(e.message)}</p>`; }
   }
@@ -243,7 +243,7 @@
     }[p.etapa] || "";
     vista(`
       <section class="tarjeta cabeza">
-        <div>${etiqueta(p.etapa)} ${p.canal && p.canal !== "web" ? `<span class="etiqueta">${esc(p.canal)}</span>` : ""} ${p.metodo === "paypal" ? `<span class="etiqueta">PayPal</span>` : ""} ${p.tipo === "contraentrega" ? `<span class="etiqueta">Contraentrega</span>` : ""}</div>
+        <div>${etiqueta(p.etapa)} ${p.canal && p.canal !== "web" ? `<span class="etiqueta">${esc(p.canal)}</span>` : ""} ${p.metodo === "paypal" ? `<span class="etiqueta">PayPal</span>` : ""} ${p.metodo === "sistecredito" ? `<span class="etiqueta">Sistecrédito</span>` : ""} ${p.tipo === "contraentrega" ? `<span class="etiqueta">Contraentrega</span>` : ""}</div>
         <h2>${esc(c.nombre || "Sin nombre")}</h2>
         <small>${esc(p.id)} · ${fechaHora(p.fecha)}</small>
         <div class="acciones">${botonesEtapa}</div>
@@ -256,7 +256,7 @@
         </div>
         <div id="zona-pago" hidden class="formulario">
           <div class="dos"><label>Valor recibido<input id="campo-pago-monto" inputmode="numeric" value="${esc(p.total || "")}"></label>
-          <label>Medio<select id="campo-pago-medio"><option>Transferencia</option><option>Nequi</option><option>Daviplata</option><option>Efectivo</option><option>Bancolombia</option><option>PayPal</option><option>Western Union</option></select></label></div>
+          <label>Medio<select id="campo-pago-medio"><option>Transferencia</option><option>Nequi</option><option>Daviplata</option><option>Efectivo</option><option>Bancolombia</option><option>PayPal</option><option>Sistecrédito</option><option>Western Union</option></select></label></div>
           <button class="btn btn--verde btn--ancho" data-accion="guardar-pago">Guardar pago</button>
         </div>
         ${resultadoWA ? `<p class="resultado-wa ${resultadoWA.enviado ? "" : "resultado-wa--falla"}">${resultadoWA.enviado ? "✅ La guía le llegó al cliente por WhatsApp." : "⚠️ No se mandó sola: " + esc(resultadoWA.motivo) + " Mándala con el botón verde."}</p>` : ""}
@@ -443,7 +443,7 @@
         <label>Productos (uno por línea)<textarea name="productos" rows="4" required placeholder="200 pares espuela acrílica 40 líneas&#10;1 docena cera gruesa"></textarea></label>
         <div class="dos"><label>Valor total<input name="total" inputmode="numeric" required placeholder="850000"></label><label>De eso, envío<input name="envio" inputmode="numeric" placeholder="0"></label></div>
         <div class="dos"><label>Estado<select name="etapa"><option value="por_pagar">Por pagar</option><option value="por_despachar">Pagado, por despachar</option><option value="despachado">Ya despachado</option><option value="entregado">Ya entregado</option></select></label>
-        <label>Medio de pago<select name="medio"><option>Transferencia</option><option>Nequi</option><option>Daviplata</option><option>Efectivo</option><option>Bancolombia</option><option>PayPal</option><option>Western Union</option></select></label></div>
+        <label>Medio de pago<select name="medio"><option>Transferencia</option><option>Nequi</option><option>Daviplata</option><option>Efectivo</option><option>Bancolombia</option><option>PayPal</option><option>Sistecrédito</option><option>Western Union</option></select></label></div>
         <label>Costo del pedido (opcional)<input name="costo" inputmode="numeric" placeholder="Lo que te costó"></label>
         <label>Nota (opcional)<input name="nota"></label>
         <p class="error" id="error-nuevo" role="alert"></p>
