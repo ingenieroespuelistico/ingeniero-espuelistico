@@ -6,7 +6,7 @@ import { createHmac } from "node:crypto";
 globalThis.caches = { default: { match: async () => undefined, put: async () => {} } };
 const worker = await import("../servidor/index.js");
 const { ConversacionWA } = worker;
-const { ejecutar, paisPorNumero, agendaEnOrden } = await import("../servidor/agente.js");
+const { ejecutar, paisPorNumero, agendaEnOrden, saludoSegunHora, quitarSaludo, niegaProducto, mensajeLargo, NO_SE } = await import("../servidor/agente.js");
 
 /* ---------- simulaciones ---------- */
 let llamadas = [], guion = [], historial = [], nEnv = 0, enviaFalla = false, ocupadoGoogle = [];
@@ -400,7 +400,8 @@ await prueba("Talía: se presenta como IA en el primer mensaje del chat (aunque 
   await chat(env).obj.alarm();
   assert.match(alModelo()[0].system, /Te llamas Talía y eres la asistente virtual de Alexander \(una inteligencia artificial\)/);
   assert.match(alModelo()[0].messages[0].content, /Primera respuesta tuya en este chat: sí/);
-  assert.match(envios()[0].message, /^Le habla \*Talía\* 👩‍💼, la asistente virtual de Alexander \(IA\)\.\nBuenas tardes/);
+  // Si el modelo olvida presentarse, el saludo (según la hora) y la presentación quedan en la primera línea
+  assert.equal(envios()[0].message, `${saludoSegunHora(Date.now())} mi amigo, le habla *Talía* 👩‍💼, la asistente virtual de Alexander (IA).\nLe manejamos 4 espuelas.`);
   assert.ok(!/🤖|con inteligencia artificial/.test(envios()[0].message));
   llamadas = [];
   historial.push({ id: "t2", direction: "outgoing", message: envios.length ? "Le habla Talía..." : "", sentVia: "api", sentAt: new Date(Date.now() - 30000).toISOString() },
@@ -532,6 +533,122 @@ await prueba("control de agenda: no puede decir que agendó sin agendar (corrige
   await webhook(env3, evento("message.received", { text: historial[0].message, sender: { phoneNumber: "+" + TEL }, sentAt: historial[0].sentAt }));
   await chat(env3).obj.alarm();
   assert.equal(alModelo().length, 1); assert.match(envios()[0].message, /le agendo una llamada/);
+});
+
+// Chat donde Talía ya había respondido hace 5 minutos (no es la primera respuesta ni toca saludar)
+const yaConversando = (texto, haceMs = 300000) => [
+  { id: "y1", direction: "outgoing", message: "Le manejamos 4 espuelas", sentVia: "api", sentAt: new Date(Date.now() - haceMs).toISOString() },
+  { id: "y2", direction: "incoming", message: texto, sentAt: new Date().toISOString() }];
+const clienteEscribe = async (env) => {
+  await webhook(env, evento("message.received", { text: historial.at(-1).message, sender: { phoneNumber: "+" + TEL, name: "Pedro" }, sentAt: historial.at(-1).sentAt }));
+  await chat(env).obj.alarm();
+};
+
+await prueba("saludo: solo al empezar la conversación y según la hora; nunca en medio de la charla", async () => {
+  assert.equal(saludoSegunHora(Date.parse("2026-12-01T13:00:00Z")), "Buenos días");   // 8:00 a. m. en Colombia
+  assert.equal(saludoSegunHora(Date.parse("2026-12-01T18:12:00Z")), "Buenas tardes"); // 1:12 p. m.
+  assert.equal(saludoSegunHora(Date.parse("2026-12-01T23:30:00Z")), "Buenas noches"); // 6:30 p. m.
+  assert.equal(quitarSaludo("Buenas tardes mi amigo, le manejamos 4 espuelas."), "Le manejamos 4 espuelas.");
+  assert.equal(quitarSaludo("¡Hola! ¿en qué le puedo ayudar?"), "¿En qué le puedo ayudar?");
+  assert.equal(quitarSaludo("Buenos días don Pedro. En caja vale *$5.000*."), "En caja vale *$5.000*.");
+  assert.equal(quitarSaludo("Buenas noticias: ya salió su pedido."), "Buenas noticias: ya salió su pedido.");
+  assert.equal(quitarSaludo("Listo, 24 pares."), "Listo, 24 pares.");
+  // En medio de la conversación: aunque el cliente salude y el modelo también, el saludo no sale
+  const env = nuevoEnv();
+  historial = yaConversando("buenas tardes, y en caja?");
+  guion = [responder({ mensaje: "Buenas tardes mi amigo, en caja vale *$5.000* el par." })];
+  await clienteEscribe(env);
+  assert.match(alModelo()[0].messages[0].content, /Saludo en esta respuesta: NO/);
+  assert.equal(envios()[0].message, "En caja vale *$5.000* el par.");
+  // Si el negocio no le escribe hace más de 12 horas, vuelve a saludar, con el saludo de la hora
+  reiniciar();
+  const env2 = nuevoEnv();
+  historial = yaConversando("buenas", 20 * 3600e3);
+  guion = [responder({ mensaje: "Buenas noches mi amigo, ¿en qué le puedo ayudar?" })];
+  await clienteEscribe(env2);
+  const saludo = saludoSegunHora(Date.now());
+  assert.ok(alModelo()[0].messages[0].content.includes(`Saludo en esta respuesta: sí, una sola vez al inicio: "${saludo}"`));
+  assert.equal(envios()[0].message, `${saludo} mi amigo, ¿en qué le puedo ayudar?`);
+  // Las instrucciones ya no le piden saludar cuando el cliente saluda, y piden mensajes cortos
+  assert.ok(!/o si el cliente saluda/.test(alModelo()[0].system));
+  assert.match(alModelo()[0].system, /máximo 4 líneas/);
+});
+
+await prueba("no sabe: nunca dice que no vendemos; usa la frase de IA y le pasa el chat a Alexander", async () => {
+  assert.ok(niegaProducto("No manejamos placas inteligentes, solo espuelas."));
+  assert.ok(niegaProducto("Eso no lo vendemos, mi amigo."));
+  assert.ok(niegaProducto("Solo manejamos espuelas y patapioja."));
+  assert.ok(!niegaProducto("El pedido mínimo es de 12 pares; no vendemos menos de 12."));
+  assert.ok(!niegaProducto("No hacemos envíos a Estados Unidos."));
+  assert.ok(!niegaProducto("No manejamos descuentos, el precio es fijo."));
+  assert.ok(!niegaProducto(NO_SE));
+  assert.ok(!niegaProducto("Le manejamos 4 espuelas."));
+  assert.equal(NO_SE, "Soy IA y como no tengo esta información, enseguida le paso este chat a Alexander.");
+
+  // 1) Dice que no lo vendemos → se le devuelve; corrige con la frase → se envía y el chat pasa a Alexander
+  const env = nuevoEnv({ SALUD_CLAVE: "c9" });
+  historial = yaConversando("tiene placas inteligentes?");
+  guion = [
+    responder({ mensaje: "No manejamos placas inteligentes, solo espuelas y patapioja." }),
+    responder({ mensaje: NO_SE, ceder: true, motivo_cesion: "no tengo la información: placas inteligentes", resumen: "Pregunta por placas inteligentes" }),
+  ];
+  await clienteEscribe(env);
+  assert.ok(!/placas/i.test(alModelo()[0].system), "las instrucciones ya no dicen que las placas no se venden");
+  assert.equal(alModelo().length, 2, "se le devolvió la respuesta al modelo");
+  const devuelto = alModelo()[1].messages.at(-1).content[0];
+  assert.equal(devuelto.is_error, true); assert.match(devuelto.content, /NO ENVIADO: le dices al cliente que no vendemos/);
+  assert.equal(envios().length, 1); assert.equal(envios()[0].message, NO_SE);
+  assert.match(telegrams()[0], /Te paso un cliente/); assert.match(telegrams()[0], /placas inteligentes/);
+  assert.ok((await chat(env).st.get("humanoHasta")) > Date.now(), "Talía se calla en ese chat");
+  const r = await (await worker.default.fetch(new Request("https://ingenieroespuelistico.com/api/whatsapp/diagnostico?clave=c9"), env, ctx)).json();
+  assert.match(r.ultimasDecisiones.find((e) => e.herramientas).herramientas.join(" | "), /control: dijo que no vendemos/);
+
+  // 2) Si insiste en negar → igual sale la frase y pasa el chat
+  reiniciar();
+  const env2 = nuevoEnv();
+  historial = yaConversando("venden comederos?");
+  guion = [responder({ mensaje: "No vendemos comederos." }), responder({ mensaje: "Eso no lo manejamos, mi amigo." })];
+  await clienteEscribe(env2);
+  assert.equal(envios()[0].message, NO_SE);
+  assert.match(telegrams()[0], /Te paso un cliente/);
+
+  // 3) Usa la frase pero olvida marcar ceder → igual pasa el chat
+  reiniciar();
+  const env3 = nuevoEnv();
+  historial = yaConversando("tiene espuelas de 60 líneas?");
+  guion = [responder({ mensaje: NO_SE })];
+  await clienteEscribe(env3);
+  assert.equal(alModelo().length, 1);
+  assert.match(telegrams()[0], /Te paso un cliente/);
+  assert.ok((await chat(env3).st.get("humanoHasta")) > Date.now());
+
+  // 4) Una regla del negocio dicha en negativo no se toca
+  reiniciar();
+  const env4 = nuevoEnv();
+  historial = yaConversando("me vende 5 pares?");
+  guion = [responder({ mensaje: "El pedido mínimo es de 12 pares, no vendemos menos. ¿Le completo los 12?" })];
+  await clienteEscribe(env4);
+  assert.equal(alModelo().length, 1); assert.equal(telegrams().length, 0);
+  assert.equal(envios()[0].message, "El pedido mínimo es de 12 pares, no vendemos menos. ¿Le completo los 12?");
+});
+
+await prueba("largo: si el mensaje es muy largo se le pide acortarlo (y si sigue largo, se envía sin cortar)", async () => {
+  const largo = Array.from({ length: 12 }, (_, i) => `- línea ${i + 1} con algo de texto`).join("\n");
+  assert.ok(mensajeLargo(largo));
+  assert.ok(!mensajeLargo("Le manejamos 4 espuelas (precio por par):\n- a\n- b\n- c\n- d\n¿Qué medida necesita?"));
+  const env = nuevoEnv();
+  historial = yaConversando("y en caja?");
+  guion = [responder({ mensaje: largo }), responder({ mensaje: "En caja vale *$5.000* el par." })];
+  await clienteEscribe(env);
+  assert.equal(alModelo().length, 2);
+  assert.match(alModelo()[1].messages.at(-1).content[0].content, /NO ENVIADO: el mensaje es muy largo/);
+  assert.equal(envios()[0].message, "En caja vale *$5.000* el par.");
+  reiniciar();
+  const env2 = nuevoEnv();
+  historial = yaConversando("y en caja?");
+  guion = [responder({ mensaje: largo }), responder({ mensaje: largo })];
+  await clienteEscribe(env2);
+  assert.equal(alModelo().length, 2); assert.equal(envios()[0].message, largo);
 });
 
 await prueba("agenda: cambiar la fecha mueve la misma cita, cancelar la borra, y dos clientes no quedan en el mismo horario", async () => {
