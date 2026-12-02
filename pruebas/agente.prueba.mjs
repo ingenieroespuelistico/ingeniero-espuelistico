@@ -10,7 +10,7 @@ const { ejecutar, paisPorNumero, agendaEnOrden, saludoSegunHora, quitarSaludo, n
 
 /* ---------- simulaciones ---------- */
 let llamadas = [], guion = [], historial = [], nEnv = 0, enviaFalla = false, ocupadoGoogle = [];
-let stc = { n: 0, tx: new Map(), crear: null, alConsultar: null }; // transacciones simuladas de Sistecrédito
+let stc = { n: 0, tx: new Map(), crear: null, alConsultar: null, clavesMalas: false }; // transacciones simuladas de Sistecrédito
 const calendarioGoogle = new Map(); let nCal = 0; // citas simuladas: id → { start, end, summary }
 const J = (d, s = 200) => new Response(JSON.stringify(d), { status: s, headers: { "content-type": "application/json" } });
 globalThis.fetch = async (url, op = {}) => {
@@ -39,6 +39,7 @@ globalThis.fetch = async (url, op = {}) => {
     if (metodo === "DELETE") { calendarioGoogle.delete(idEv); return new Response(null, { status: 204 }); }
   }
   // Pasarela de Sistecrédito (api.credinet.co/pay)
+  if (url.startsWith("https://api.credinet.co/") && stc.clavesMalas) return J({ statusCode: 401, message: "Access denied due to invalid subscription key. Make sure to provide a valid key for an active subscription." }, 401);
   if (url === "https://api.credinet.co/pay/create" && metodo === "POST") {
     if (stc.crear) return J(stc.crear.cuerpo, stc.crear.estado);
     const b = JSON.parse(op.body), id = (++stc.n).toString(16).padStart(24, "0");
@@ -102,7 +103,7 @@ async function webhook(env, ev, firma) {
   return worker.default.fetch(new Request("https://ingenieroespuelistico.com/api/whatsapp", { method: "POST", body: cuerpo, headers: { "X-Zernio-Signature": f } }), env, ctx);
 }
 const chat = (env) => env.CONVERSACIONES_WA._inst.get(CID);
-const reiniciar = () => { llamadas = []; guion = []; historial = []; nEnv = 0; enviaFalla = false; ocupadoGoogle = []; calendarioGoogle.clear(); nCal = 0; stc = { n: 0, tx: new Map(), crear: null, alConsultar: null }; };
+const reiniciar = () => { llamadas = []; guion = []; historial = []; nEnv = 0; enviaFalla = false; ocupadoGoogle = []; calendarioGoogle.clear(); nCal = 0; stc = { n: 0, tx: new Map(), crear: null, alConsultar: null, clavesMalas: false }; };
 const usoHerramienta = (id, name, input) => ({ content: [{ type: "tool_use", id, name, input }] });
 const responder = (input) => usoHerramienta("tfin", "responder", { ceder: false, avisar: false, resumen: "", ...input });
 const envios = () => llamadas.filter((l) => l.url.includes("zernio.com") && l.metodo === "POST").map((l) => JSON.parse(l.cuerpo));
@@ -1041,6 +1042,37 @@ await prueba("Sistecrédito: si el aviso no llega, la tarea programada lo regist
   assert.equal(p2.etapa, "por_pagar"); assert.equal(p2.pagos[0].detalle, "Abandoned");
   assert.match(telegrams()[0], /CARRITO SIN PAGAR/); assert.match(telegrams()[0], /Sistecrédito \(a cuotas\)/);
   assert.match(telegrams()[0], /abandonó la solicitud de crédito/);
+});
+
+await prueba("Sistecrédito: la revisión de Conexiones dice exactamente qué falla", async () => {
+  const { probarSistecredito } = await import("../servidor/sistecredito.js");
+  const claves = { STC_SUSCRIPCION: "0123456789abcdef0123456789abcdef", STC_TIENDA: "5e7221b6f73461000132f8ac", STC_VENDEDOR: "5e57e53d8544f80001acce22" };
+  let r = await probarSistecredito({});
+  assert.equal(r.ok, false); assert.match(r.error, /Faltan claves en Cloudflare/); assert.match(r.error, /falta STC_SUSCRIPCION/);
+  r = await probarSistecredito({ ...claves, STC_TIENDA: '"5e7221b6f73461000132f8ac"' });
+  assert.match(r.error, /STC_TIENDA tiene comillas/); assert.match(r.claves, /STC_TIENDA: 26/);
+  r = await probarSistecredito({ ...claves, STC_VENDEDOR: "vendorId: 5e57e53d8544f80001acce22" });
+  assert.match(r.error, /STC_VENDEDOR tiene comillas, llaves o espacios/);
+  r = await probarSistecredito({ ...claves, STC_TIENDA: claves.STC_VENDEDOR });
+  assert.match(r.error, /son iguales/);
+  r = await probarSistecredito({ ...claves, STC_AMBIENTE: "pruebas" });
+  assert.match(r.error, /debe ser Staging o Production/);
+  assert.equal(llamadas.filter((l) => l.url.includes("credinet")).length, 0, "con claves mal pegadas no se llama a Sistecrédito");
+  stc.clavesMalas = true;
+  r = await probarSistecredito({ ...claves, STC_AMBIENTE: "Staging" });
+  assert.equal(r.ok, false); assert.match(r.error, /rechazó las claves \(HTTP 401: Access denied due to invalid subscription key/); assert.match(r.error, /ambiente Staging/);
+  stc.clavesMalas = false;
+  r = await probarSistecredito({ ...claves, STC_AMBIENTE: "Staging" });
+  assert.equal(r.ok, true, JSON.stringify(r)); assert.match(r.prueba, /transacción simulada creada/);
+  const b = JSON.parse(crearSTC().cuerpo);
+  assert.deepEqual(b.sandbox, { isActive: true, status: "Approved" }, "en pruebas la transacción es simulada"); assert.match(b.invoice, /^PRUEBA-/);
+  llamadas = [];
+  r = await probarSistecredito({ ...claves, STC_AMBIENTE: "Production" });
+  assert.equal(r.ok, true); assert.ok(!crearSTC(), "en producción no crea transacciones");
+  // En la tienda, el error trae una referencia para saber qué pasó
+  stc.clavesMalas = true;
+  const res = await pedidoSTC(envSTC()); const e = await res.json();
+  assert.equal(res.status, 502); assert.match(e.error, /\(ref\. 401\)/);
 });
 
 await prueba("país por número", async () => {
