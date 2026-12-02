@@ -45,8 +45,12 @@ function cabeceras(env) {
 // Respuesta de la pasarela → { ok, http, data, codigo, mensaje }
 // errorCode > 0 o HTTP 400 = error de la pasarela; el mensaje trae el código al inicio ("738 - …").
 async function leer(r) {
-  const j = await r.json().catch(() => null);
-  const mensaje = String((j && j.message) || "").slice(0, 300);
+  const texto = await r.text().catch(() => "");
+  let j = null;
+  try { j = JSON.parse(texto); } catch (e) { j = null; }
+  // Mensaje de error: el de la pasarela, el de Azure (claves) o el texto plano/HTML que llegue
+  const delJSON = j && [j.message, j.Message, j.error_description, j.title, typeof j.error === "string" ? j.error : ""].find((x) => typeof x === "string" && x.trim());
+  const mensaje = String(delJSON || (j ? "" : texto.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim())).slice(0, 300);
   const codigo = Number((j && j.errorCode) || 0) || Number((mensaje.match(/^\s*(\d{3})\s*-/) || [])[1] || 0);
   const data = j && j.data && typeof j.data === "object" ? j.data : null;
   return { ok: r.ok && Boolean(data) && !(Number(j.errorCode) > 0), http: r.status, data, codigo, mensaje };
@@ -127,7 +131,7 @@ export async function iniciarPago(env, datos, { esperarMs = 20000, cadaMs = 1500
   let r;
   try { r = await crearTransaccion(env, cuerpoCreacion(env, datos)); }
   catch (e) { return { ok: false, error: "Sistecrédito no respondió. Intenta de nuevo en unos minutos.", detalle: String(e.message || e) }; }
-  if (!r.ok) return { ok: false, error: motivoCliente(r) || "No pudimos abrir Sistecrédito en este momento.", detalle: `HTTP ${r.http} · ${r.codigo || ""} ${r.mensaje}`.trim() };
+  if (!r.ok) return { ok: false, error: motivoCliente(r) || `No pudimos abrir Sistecrédito en este momento (ref. ${r.http}${r.codigo ? "-" + r.codigo : ""}).`, detalle: `HTTP ${r.http} · ${r.codigo || ""} ${r.mensaje}`.trim() };
   const id = String(r.data._id || "");
   let d = r.data, url = urlPago(d);
   const limite = Date.now() + esperarMs;
@@ -145,11 +149,50 @@ export async function iniciarPago(env, datos, { esperarMs = 20000, cadaMs = 1500
   };
 }
 
-// Revisión de la conexión (app de pedidos → Conexiones): una consulta con un id que no existe.
-// Si las claves están mal, la pasarela responde 401/403; cualquier otra respuesta significa que sí entramos.
-export async function probarSistecredito(env) {
-  if (!sistecreditoListo(env)) return { ok: false, error: "Faltan STC_SUSCRIPCION, STC_TIENDA o STC_VENDEDOR" };
-  const r = await consultarTransaccion(env, "000000000000000000000000");
-  if (r.http === 401 || r.http === 403) return { ok: false, error: `Sistecrédito rechazó las claves (${r.http})`, ambiente: ambienteSTC(env) };
-  return { ok: r.http < 500, ambiente: ambienteSTC(env), estado: r.http };
+// Revisa el formato de las claves sin mostrarlas: largo y si traen espacios, comillas o texto de más.
+// storeId y vendorId de Sistecrédito son ids de 24 caracteres (ej. 5e7221b6f73461000132f8ac).
+export function revisarClaves(env) {
+  const avisos = [], largos = [];
+  for (const [nombre, esId] of [["STC_SUSCRIPCION", false], ["STC_TIENDA", true], ["STC_VENDEDOR", true]]) {
+    const bruto = env[nombre];
+    if (!bruto) { avisos.push(`falta ${nombre}`); continue; }
+    const v = String(bruto), limpio = v.trim();
+    largos.push(`${nombre}: ${limpio.length}`);
+    if (/["'{}<>]/.test(limpio) || /\s/.test(limpio)) avisos.push(`${nombre} tiene comillas, llaves o espacios: pega solo el valor`);
+    else if (/:/.test(limpio)) avisos.push(`${nombre} parece tener el nombre pegado (ej. "storeId: …"): pega solo el valor`);
+    else if (esId && !/^[0-9a-f]{24}$/i.test(limpio)) avisos.push(`${nombre} no tiene el formato de Sistecrédito (24 letras y números)`);
+  }
+  if (env.STC_TIENDA && env.STC_TIENDA.trim() === String(env.STC_VENDEDOR || "").trim()) avisos.push("STC_TIENDA y STC_VENDEDOR son iguales: revisa cuál es storeId y cuál vendorId");
+  if (env.STC_SUSCRIPCION && [env.STC_TIENDA, env.STC_VENDEDOR].some((x) => x && x.trim() === env.STC_SUSCRIPCION.trim())) avisos.push("STC_SUSCRIPCION es igual a otra clave: revisa que sea la Ocp-Apim-Subscription-Key");
+  const ambiente = String(env.STC_AMBIENTE || "").trim();
+  if (ambiente && !/^(staging|production)$/i.test(ambiente)) avisos.push(`STC_AMBIENTE dice "${ambiente.slice(0, 20)}": debe ser Staging o Production`);
+  return { avisos, largos: largos.join(" · ") };
+}
+
+// Revisión de la conexión (app de pedidos → Conexiones). Dice exactamente qué respondió Sistecrédito.
+// 1) Consulta una transacción que no existe: 401/403 = claves rechazadas.
+// 2) Solo en pruebas (Staging): crea una transacción SIMULADA de $10.000 para probar todo el camino.
+export async function probarSistecredito(env, origen = "https://ingenieroespuelistico.com") {
+  const { avisos, largos } = revisarClaves(env);
+  const ambiente = ambienteSTC(env);
+  const base = { ambiente, claves: largos };
+  if (!sistecreditoListo(env)) return { ...base, ok: false, error: `Faltan claves en Cloudflare (Variables and Secrets del Worker, no las de Build): ${avisos.join("; ")}` };
+  if (avisos.length) return { ...base, ok: false, error: avisos.join("; ") };
+  let r;
+  try { r = await consultarTransaccion(env, "000000000000000000000000"); }
+  catch (e) { return { ...base, ok: false, error: `No hay conexión con Sistecrédito: ${String(e.message || e).slice(0, 120)}` }; }
+  const respuesta = `HTTP ${r.http}${r.codigo ? `, código ${r.codigo}` : ""}${r.mensaje ? `: ${r.mensaje}` : ""}`;
+  if (r.http === 401 || r.http === 403) {
+    return { ...base, ok: false, error: `Sistecrédito rechazó las claves (${respuesta}). Revisa que STC_SUSCRIPCION sea la Ocp-Apim-Subscription-Key del ambiente ${ambiente}: las de pruebas y las de producción son distintas.` };
+  }
+  if (ambiente !== "Staging") return { ...base, ok: r.http < 500, consulta: respuesta, ...(r.http >= 500 ? { error: `Sistecrédito respondió con error (${respuesta})` } : {}) };
+  let c;
+  try {
+    c = await crearTransaccion(env, cuerpoCreacion({ ...env, STC_SIMULAR: "Approved" }, {
+      id: `PRUEBA-${Date.now().toString(36).toUpperCase()}`, total: 10000, origen, ip: "0.0.0.0",
+      cliente: { nombre: "Prueba Conexion", documento: "1000000000", celular: "3000000000", correo: "pruebas@ingenieroespuelistico.com", ciudad: "Ibagué", direccion: "Prueba" },
+    }));
+  } catch (e) { return { ...base, ok: false, consulta: respuesta, error: `No hay conexión con Sistecrédito al crear: ${String(e.message || e).slice(0, 120)}` }; }
+  if (!c.ok) return { ...base, ok: false, consulta: respuesta, error: `Sistecrédito no dejó crear una transacción de prueba (HTTP ${c.http}${c.codigo ? `, código ${c.codigo}` : ""}${c.mensaje ? `: ${c.mensaje}` : ""})` };
+  return { ...base, ok: true, consulta: respuesta, prueba: `transacción simulada creada (${String(c.data._id || "").slice(0, 24)}, estado ${estadoDe(c.data) || "?"})` };
 }
