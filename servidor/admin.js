@@ -5,6 +5,7 @@
 import { ETAPAS, leerPedido, leerCliente, guardarPedido, registrarCliente, dinero } from "./pedidos.js";
 import { listarPQR, leerPQR, actualizarPQR, TIPOS_PQR, ESTADOS_PQR } from "./pqr.js";
 import { central, enviarDesdeApp, liberarChat, nombreAgente } from "./agente.js";
+import { clavesVapid, estadoPush, suscribir, quitar, notificar } from "./notificaciones.js";
 
 const COOKIE = "ie_admin";
 const DURACION = 30 * 86400;
@@ -70,6 +71,19 @@ export async function atenderAdmin(request, url, env, h) {
       bandeja, asistente: nombreAgente(env) });
   }
   if (get && ruta === "conexiones") return h.json({ ok: true, conexiones: await h.diagnostico(env) });
+  // Notificaciones al celular (Web Push)
+  if (get && ruta === "push") return h.json({ ok: true, publica: (await clavesVapid(env)).publica, ...(await estadoPush(env, String(url.searchParams.get("endpoint") || ""))) });
+  if (post && ruta === "push") {
+    const b = await h.leerJSON(request);
+    if (!b) return h.error("Solicitud inválida");
+    if (b.accion === "suscribir") { const r = await suscribir(env, b.sub, b.dispositivo); return r.ok ? h.json(r) : h.error(r.error); }
+    if (b.accion === "quitar") return h.json(await quitar(env, String(b.endpoint || "")));
+    if (b.accion === "probar") {
+      const enviados = await notificar(env, { titulo: "🔔 Notificaciones activas", cuerpo: `Así te van a llegar los avisos: cuando ${nombreAgente(env)} te pase un chat, pagos, carritos sin pagar y llamadas.`, url: "/admin/", etiqueta: "prueba" });
+      return enviados ? h.json({ ok: true, enviados }) : h.error("No se pudo enviar la notificación de prueba. Desactívalas y actívalas de nuevo.", 502);
+    }
+    return h.error("Acción no válida");
+  }
   if (get && ruta === "pqrs") return h.json({ ok: true, tipos: TIPOS_PQR, estados: ESTADOS_PQR, pqrs: await listarPQR(env) });
   if (get && ruta === "pqr") {
     const q = await leerPQR(env, url.searchParams.get("r"));

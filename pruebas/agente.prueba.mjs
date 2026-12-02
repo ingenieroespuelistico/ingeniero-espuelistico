@@ -17,7 +17,9 @@ const J = (d, s = 200) => new Response(JSON.stringify(d), { status: s, headers: 
 globalThis.fetch = async (url, op = {}) => {
   url = String(url && url.url ? url.url : url);
   const metodo = (op.method || "GET").toUpperCase();
-  llamadas.push({ url, metodo, cuerpo: op.body ? String(op.body) : null, cabeceras: op.headers || {} });
+  llamadas.push({ url, metodo, cuerpo: op.body ? String(op.body) : null, crudo: op.body || null, cabeceras: op.headers || {} });
+  // Servicio de notificaciones del celular (Web Push): 201 = recibida; 410 = el celular ya no existe
+  if (url.startsWith("https://fcm.googleapis.com/")) return new Response(null, { status: url.includes("vencido") ? 410 : 201 });
   if (url.startsWith("https://zernio.com/api/v1/inbox/conversations/") && metodo === "GET") return J({ messages: [...historial].reverse(), pagination: { hasMore: false } });
   if (url.startsWith("https://zernio.com/api/v1/inbox/conversations/") && metodo === "POST") return J({ success: true, data: { messageId: "wamid.AG" + (++nEnv), conversationId: "conv1" } });
   if (url.startsWith("https://api.anthropic.com/")) { const r = guion.shift(); return r ? (r.estado ? J(r.cuerpo, r.estado) : J(r)) : J({ error: "sin guion" }, 500); }
@@ -620,7 +622,7 @@ await prueba("no sabe: nunca dice que no vendemos; usa la frase de IA y le pasa 
     responder({ mensaje: NO_SE, ceder: true, motivo_cesion: "no tengo la información: placas inteligentes", resumen: "Pregunta por placas inteligentes" }),
   ];
   await clienteEscribe(env);
-  assert.ok(!/placas/i.test(alModelo()[0].system), "las instrucciones ya no dicen que las placas no se venden");
+  assert.ok(!/comederos, tijeras, placas/i.test(alModelo()[0].system), "las instrucciones ya no dicen que las placas no se venden");
   assert.equal(alModelo().length, 2, "se le devolvió la respuesta al modelo");
   const devuelto = alModelo()[1].messages.at(-1).content[0];
   assert.equal(devuelto.is_error, true); assert.match(devuelto.content, /NO ENVIADO: le dices al cliente que no vendemos/);
@@ -1150,6 +1152,109 @@ await prueba("Telegram: la revisión de Conexiones envía un mensaje de prueba y
   tgFalla = null;
   c = (await app({ ...env, TELEGRAM_CHAT_ID: "" }, "conexiones")).conexiones.telegram;
   assert.match(c.error, /Falta TELEGRAM_CHAT_ID/);
+});
+
+/* ---------- Productos solo por WhatsApp y notificaciones ---------- */
+await prueba("Talía conoce las placas inteligentes y el combo navideño (y el combo vencido desaparece)", async () => {
+  const { Tienda } = await import("../servidor/catalogo.generado.js");
+  const env = nuevoEnv();
+  historial = yaConversando("tiene placas inteligentes?");
+  guion = [responder({ mensaje: "Placas inteligentes NFC:\n- 50 por *$210.000*\n- 100 por *$399.000*" })];
+  await clienteEscribe(env);
+  const sistema = alModelo()[0].system;
+  assert.match(sistema, /Placas inteligentes NFC \(Placas con chip NFC; la app es totalmente gratis\): 50 por \$210\.000; 100 por \$399\.000\./);
+  assert.match(sistema, /Contraentrega: el cliente solo paga el envío por adelantado/);
+  assert.match(sistema, /Combo navideño: \$360\.000\. Incluye: 80 pares de espuelas en caja; 1 cera delgada; 2 docenas de patapioja sintética: 1 negra y 1 amarilla\. Condiciones: El cliente escoge la referencia de espuela que quiera \(cualquiera del catálogo\), solo en medida 40 líneas\. Envío: Gratis si paga por adelantado; si es contraentrega, el envío lo paga el cliente\. Válido hasta el 2026-12-31\./);
+  assert.match(sistema, /si el cliente pide más información \(cómo funcionan, la app/i);
+  assert.equal(telegrams().length, 0, "dar el precio no pasa el chat");
+  // Combo con fecha vencida: Talía ya no lo ofrece
+  reiniciar();
+  const original = Tienda.VENTA_WHATSAPP.combos[0].hasta;
+  Tienda.VENTA_WHATSAPP.combos[0].hasta = "2020-01-01";
+  try {
+    historial = yaConversando("precios?");
+    guion = [responder({ mensaje: "Le manejamos 4 espuelas." })];
+    await clienteEscribe(nuevoEnv());
+    assert.ok(!/Combo navideño/.test(alModelo()[0].system));
+  } finally { Tienda.VENTA_WHATSAPP.combos[0].hasta = original; }
+});
+
+// Descifra una notificación como lo hace el celular (RFC 8291), con HKDF de WebCrypto (independiente del servidor)
+async function descifrarPush(cuerpo, uaPrivada, uaPublica, auth) {
+  const b = new Uint8Array(cuerpo), te = new TextEncoder();
+  const sal = b.slice(0, 16), rs = (b[16] << 24) | (b[17] << 16) | (b[18] << 8) | b[19], largo = b[20];
+  const asPublica = b.slice(21, 21 + largo), cifrado = b.slice(21 + largo);
+  const as = await crypto.subtle.importKey("raw", asPublica, { name: "ECDH", namedCurve: "P-256" }, false, []);
+  const compartido = new Uint8Array(await crypto.subtle.deriveBits({ name: "ECDH", public: as }, uaPrivada, 256));
+  const hkdf = async (salt, ikm, info, n) => new Uint8Array(await crypto.subtle.deriveBits({ name: "HKDF", hash: "SHA-256", salt, info },
+    await crypto.subtle.importKey("raw", ikm, "HKDF", false, ["deriveBits"]), n * 8));
+  const unir = (...p) => { const r = new Uint8Array(p.reduce((s, x) => s + x.length, 0)); let i = 0; for (const x of p) { r.set(x, i); i += x.length; } return r; };
+  const ikm = await hkdf(auth, compartido, unir(te.encode("WebPush: info\0"), uaPublica, asPublica), 32);
+  const cek = await hkdf(sal, ikm, te.encode("Content-Encoding: aes128gcm\0"), 16);
+  const nonce = await hkdf(sal, ikm, te.encode("Content-Encoding: nonce\0"), 12);
+  const plano = new Uint8Array(await crypto.subtle.decrypt({ name: "AES-GCM", iv: nonce }, await crypto.subtle.importKey("raw", cek, "AES-GCM", false, ["decrypt"]), cifrado));
+  let fin = plano.length - 1; while (plano[fin] === 0) fin--;
+  assert.equal(plano[fin], 2, "delimitador del último registro");
+  return { texto: new TextDecoder().decode(plano.slice(0, fin)), rs };
+}
+
+await prueba("Notificaciones: se activan en la app de pedidos y cada aviso llega cifrado y firmado al celular", async () => {
+  const { b64u, deB64u } = await import("../servidor/notificaciones.js");
+  const env = envSTC({ ADMIN_CLAVE: "clave-admin-larga-1234567890" });
+  // Celular simulado: sus claves de suscripción
+  const ua = await crypto.subtle.generateKey({ name: "ECDH", namedCurve: "P-256" }, true, ["deriveBits"]);
+  const uaPub = new Uint8Array(await crypto.subtle.exportKey("raw", ua.publicKey));
+  const auth = crypto.getRandomValues(new Uint8Array(16));
+  const sub = { endpoint: "https://fcm.googleapis.com/fcm/send/celular-1", keys: { p256dh: b64u(uaPub), auth: b64u(auth) } };
+  let r = await app(env, "push");
+  assert.equal(r.ok, true); assert.match(r.publica, /^[A-Za-z0-9_-]{87}$/); assert.equal(r.dispositivos, 0);
+  const publica = r.publica;
+  assert.equal((await app(env, "push")).publica, publica, "la clave se crea una sola vez");
+  r = await app(env, "push", { accion: "probar" });
+  assert.equal(r.ok, false, "sin dispositivos no hay a quién enviar");
+  r = await app(env, "push", { accion: "suscribir", sub: { ...sub, endpoint: "https://malo.example/x" } });
+  assert.equal(r.ok, false, "solo servicios de notificaciones reales");
+  r = await app(env, "push", { accion: "suscribir", sub, dispositivo: "Android" });
+  assert.equal(r.ok, true);
+  assert.equal((await app(env, `push?endpoint=${encodeURIComponent(sub.endpoint)}`)).esteActivo, true);
+
+  // Notificación de prueba: firmada (VAPID) y cifrada (aes128gcm)
+  llamadas = [];
+  r = await app(env, "push", { accion: "probar" });
+  assert.equal(r.enviados, 1);
+  const envio = llamadas.find((l) => l.url === sub.endpoint);
+  assert.equal(envio.cabeceras["Content-Encoding"], "aes128gcm"); assert.equal(envio.cabeceras.Urgency, "high"); assert.equal(envio.cabeceras.TTL, "86400");
+  const [, jwt, k] = envio.cabeceras.Authorization.match(/^vapid t=([^,]+), k=(.+)$/);
+  assert.equal(k, publica);
+  const [h, p, firma] = jwt.split(".");
+  const clave = await crypto.subtle.importKey("raw", deB64u(k), { name: "ECDSA", namedCurve: "P-256" }, false, ["verify"]);
+  assert.ok(await crypto.subtle.verify({ name: "ECDSA", hash: "SHA-256" }, clave, deB64u(firma), new TextEncoder().encode(`${h}.${p}`)), "firma VAPID válida");
+  const reclamo = JSON.parse(new TextDecoder().decode(deB64u(p)));
+  assert.equal(reclamo.aud, "https://fcm.googleapis.com"); assert.match(reclamo.sub, /^mailto:/); assert.ok(reclamo.exp > Date.now() / 1000);
+  const prueba1 = await descifrarPush(envio.crudo, ua.privateKey, uaPub, auth);
+  assert.equal(prueba1.rs, 4096);
+  assert.match(JSON.parse(prueba1.texto).titulo, /Notificaciones activas/);
+
+  // Un aviso real (pago aprobado) llega a Telegram y como notificación que abre el pedido en la app
+  llamadas = [];
+  const ped = await (await pedidoSTC(env)).json();
+  const id = (await pedidoGuardado(env, ped.pedido)).stcId;
+  stc.tx.get(id).transactionStatus = "Approved";
+  await avisoSTC(env, { _id: id });
+  assert.equal(telegrams().length, 1);
+  const n = JSON.parse((await descifrarPush(llamadas.find((l) => l.url === sub.endpoint).crudo, ua.privateKey, uaPub, auth)).texto);
+  assert.equal(n.titulo, "✅ PAGO APROBADO · SISTECRÉDITO (compra a cuotas)");
+  assert.equal(n.url, `/admin/#pedido=${ped.pedido}`);
+  assert.match(n.cuerpo, /Pagado: \$/); assert.ok(!/<b>|Abrir en la app/.test(n.cuerpo), "sin HTML ni el enlace de Telegram");
+
+  // Un celular que ya no existe (410) se borra solo
+  await app(env, "push", { accion: "suscribir", sub: { ...sub, endpoint: "https://fcm.googleapis.com/fcm/send/vencido-2" } });
+  assert.equal((await app(env, "push")).dispositivos, 2);
+  await app(env, "push", { accion: "probar" });
+  assert.equal((await app(env, "push")).dispositivos, 1);
+  // Desactivar
+  await app(env, "push", { accion: "quitar", endpoint: sub.endpoint });
+  assert.equal((await app(env, "push")).dispositivos, 0);
 });
 
 await prueba("país por número", async () => {

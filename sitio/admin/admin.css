@@ -144,3 +144,9 @@ a { color: var(--azul); }
 .pendiente__botones { display: flex; flex-wrap: wrap; gap: 6px; }
 .resultado-wa { border-radius: 12px; padding: 10px 12px; font-size: .92rem; background: var(--verde-claro); }
 .resultado-wa--falla { background: var(--amarillo-claro); }
+
+/* Notificaciones en este celular */
+.notif p { margin: 0; line-height: 1.45; }
+.notif__fila { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.notif__fila span { flex: 1 1 100%; }
+.notif__fila .btn { flex: 1 1 0; }

@@ -26,9 +26,10 @@ import { cuentaServicio, calendarioId, ocupado, crearEvento, moverEvento, borrar
 import { enviarConfirmacion, correoValido } from "./correo.js";
 import { crearPQR, consultarPQR } from "./pqr.js";
 import { atenderWhatsApp, diagnosticoWhatsApp, conectarAgente, modoAgente, ConversacionWA, agendaEnOrden, central } from "./agente.js";
+import { notificar, desdeTelegram } from "./notificaciones.js";
 import { sistecreditoListo, ambienteSTC, esPrueba, iniciarPago, consultarTransaccion, estadoDe, estadoTienda, idValido, probarSistecredito, simulacion, pedidoDeFactura, noExiste } from "./sistecredito.js";
 
-const VERSION = "2026-12-01.6";
+const VERSION = "2026-12-02.1";
 const C = Tienda.Calculo;
 
 // Agente de WhatsApp: la "memoria" de cada chat (Durable Object) se exporta aquí y usa las mismas
@@ -645,14 +646,17 @@ async function procesarPago(id, env) {
   return true;
 }
 
+// Cada aviso va a Telegram y, al mismo tiempo, como notificación a los celulares donde se activó en la app de pedidos
 async function telegram(env, mensaje, silencioso = false) {
+  const push = notificar(env, { ...desdeTelegram(mensaje), silencioso }).catch((e) => { console.error("Push", e && e.message); return 0; });
   const token = String(env.TELEGRAM_TOKEN || "").trim().replace(/^bot/i, "");
-  if (!token || !env.TELEGRAM_CHAT_ID) return false;
+  if (!token || !env.TELEGRAM_CHAT_ID) { await push; return false; }
   const r = await fetchT(`https://api.telegram.org/bot${token}/sendMessage`, {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ chat_id: env.TELEGRAM_CHAT_ID, text: mensaje, parse_mode: "HTML", disable_web_page_preview: true, disable_notification: Boolean(silencioso) }),
   });
   if (!r.ok) console.error("Telegram", r.status, (await r.text()).slice(0, 300));
+  await push;
   return r.ok;
 }
 
