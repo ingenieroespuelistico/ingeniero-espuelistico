@@ -26,6 +26,7 @@ Cloudflare (Worker con archivos estáticos, ver `wrangler.jsonc`) publica la car
 ## Sistecrédito (compra a cuotas)
 - Código: `servidor/sistecredito.js` (pasarela `api.credinet.co/pay`). Interruptor y mínimo: `SISTECREDITO` en `sitio/js/precios.js`.
 - Secretos en Cloudflare: `STC_SUSCRIPCION` (Ocp-Apim-Subscription-Key), `STC_TIENDA` (ApplicationKey / storeId), `STC_VENDEDOR` (ApplicationToken / vendorId).
-- Variables: `STC_AMBIENTE` = `Staging` (pruebas) o `Production`; opcional `STC_SIMULAR` = `Approved` o `Rejected` (solo en Staging).
+- Variables: `STC_AMBIENTE` = `Staging` o `Production` (debe coincidir con el ambiente de las claves: si no, la pasarela responde 685 ImpossibleToRetrieveConfiguration); opcional `STC_SIMULAR` = `Approved` o `Rejected`: modo sandbox de la pasarela. Funciona en Staging, y en Production solo mientras `SISTECREDITO.activo` sea `false`. Las compras simuladas quedan canceladas, nunca por despachar.
+- La factura (invoice) se manda sin guiones (`IE20261201ABC123`). La pasarela responde el código de error también como estado HTTP (685, 708…).
 - Mientras `SISTECREDITO.activo` sea `false`, la opción solo aparece abriendo la página con `?probar-sistecredito`.
 - Avisos de Sistecrédito: `POST /api/sistecredito/confirmacion` (siempre se verifican consultando la transacción).

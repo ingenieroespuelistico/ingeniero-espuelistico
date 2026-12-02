@@ -10,7 +10,7 @@ const { ejecutar, paisPorNumero, agendaEnOrden, saludoSegunHora, quitarSaludo, n
 
 /* ---------- simulaciones ---------- */
 let llamadas = [], guion = [], historial = [], nEnv = 0, enviaFalla = false, ocupadoGoogle = [];
-let stc = { n: 0, tx: new Map(), crear: null, alConsultar: null, clavesMalas: false }; // transacciones simuladas de Sistecrédito
+let stc = { n: 0, tx: new Map(), crear: null, alConsultar: null, clavesMalas: false, sinConfiguracion: false }; // transacciones simuladas de Sistecrédito
 const calendarioGoogle = new Map(); let nCal = 0; // citas simuladas: id → { start, end, summary }
 const J = (d, s = 200) => new Response(JSON.stringify(d), { status: s, headers: { "content-type": "application/json" } });
 globalThis.fetch = async (url, op = {}) => {
@@ -38,19 +38,23 @@ globalThis.fetch = async (url, op = {}) => {
     if (metodo === "PATCH") { Object.assign(calendarioGoogle.get(idEv), { start: b.start.dateTime, end: b.end.dateTime }); return J({ id: idEv }); }
     if (metodo === "DELETE") { calendarioGoogle.delete(idEv); return new Response(null, { status: 204 }); }
   }
-  // Pasarela de Sistecrédito (api.credinet.co/pay)
+  // Pasarela de Sistecrédito (api.credinet.co/pay). Responde el código de error también como estado HTTP.
+  const Jstc = (obj, status) => ({ ok: status >= 200 && status < 300, status, text: async () => JSON.stringify(obj), json: async () => obj });
+  if (url.startsWith("https://api.credinet.co/") && stc.sinConfiguracion) return Jstc({ errorCode: 685, message: "ImpossibleToRetrieveConfiguration error code: 601", data: null }, 685);
   if (url.startsWith("https://api.credinet.co/") && stc.clavesMalas) return J({ statusCode: 401, message: "Access denied due to invalid subscription key. Make sure to provide a valid key for an active subscription." }, 401);
   if (url === "https://api.credinet.co/pay/create" && metodo === "POST") {
     if (stc.crear) return J(stc.crear.cuerpo, stc.crear.estado);
     const b = JSON.parse(op.body), id = (++stc.n).toString(16).padStart(24, "0");
+    // En modo sandbox la pasarela no va a Sistecrédito: responde el estado simulado (sin página de pago)
+    const est = b.sandbox && b.sandbox.isActive ? b.sandbox.status : "PendingForPaymentMethod";
     const data = { _id: id, invoice: b.invoice, storeId: op.headers.ApplicationKey, vendorId: op.headers.ApplicationToken, description: b.description,
-      transactionStatus: "PendingForPaymentMethod", currency: "COP", value: b.value, paymentMethodResponse: { transactionId: id, statusResponse: "PendingForPaymentMethod", codeResponse: "3" } };
+      transactionStatus: est, currency: "COP", value: b.value, paymentMethodResponse: { transactionId: id, statusResponse: est, codeResponse: "3" } };
     stc.tx.set(id, data);
     return J({ function: "/checkout/create/transaction", errorCode: 0, message: "Petición realizada con éxito", country: "co", data });
   }
   if (url.startsWith("https://api.credinet.co/pay/GetTransactionResponse")) {
     const id = new URL(url).searchParams.get("transactionId"), t = stc.tx.get(id);
-    if (!t) return J({ errorCode: 1, message: "Transacción no encontrada", data: null }, 400);
+    if (!t) return Jstc({ errorCode: 708, message: "TransactionNotFound", data: null }, 708);
     if (stc.alConsultar) stc.alConsultar(t);
     else if (t.transactionStatus === "PendingForPaymentMethod") Object.assign(t, { transactionStatus: "Pending", paymentMethodResponse: { ...t.paymentMethodResponse, statusResponse: "Pending", paymentRedirectUrl: "https://pagos.sistecredito.prueba/c/" + id } });
     return J({ function: "/checkout/transaction", errorCode: 0, message: "", country: "co", data: structuredClone(t) });
@@ -103,7 +107,7 @@ async function webhook(env, ev, firma) {
   return worker.default.fetch(new Request("https://ingenieroespuelistico.com/api/whatsapp", { method: "POST", body: cuerpo, headers: { "X-Zernio-Signature": f } }), env, ctx);
 }
 const chat = (env) => env.CONVERSACIONES_WA._inst.get(CID);
-const reiniciar = () => { llamadas = []; guion = []; historial = []; nEnv = 0; enviaFalla = false; ocupadoGoogle = []; calendarioGoogle.clear(); nCal = 0; stc = { n: 0, tx: new Map(), crear: null, alConsultar: null, clavesMalas: false }; };
+const reiniciar = () => { llamadas = []; guion = []; historial = []; nEnv = 0; enviaFalla = false; ocupadoGoogle = []; calendarioGoogle.clear(); nCal = 0; stc = { n: 0, tx: new Map(), crear: null, alConsultar: null, clavesMalas: false, sinConfiguracion: false }; };
 const usoHerramienta = (id, name, input) => ({ content: [{ type: "tool_use", id, name, input }] });
 const responder = (input) => usoHerramienta("tfin", "responder", { ceder: false, avisar: false, resumen: "", ...input });
 const envios = () => llamadas.filter((l) => l.url.includes("zernio.com") && l.metodo === "POST").map((l) => JSON.parse(l.cuerpo));
@@ -934,7 +938,8 @@ await prueba("Sistecrédito: crea la transacción, espera el enlace y deja el pe
   assert.equal(r.ok, true, JSON.stringify(r));
   assert.match(r.url, /^https:\/\/pagos\.sistecredito\.prueba\/c\//, "lleva al cliente al enlace que dio Sistecrédito");
   const c = crearSTC(), b = JSON.parse(c.cuerpo);
-  assert.equal(b.invoice, r.pedido); assert.equal(b.value, r.total); assert.equal(b.currency, "COP");
+  assert.equal(b.invoice, r.pedido.replace(/-/g, ""), "la factura va sin guiones"); assert.equal(b.value, r.total); assert.equal(b.currency, "COP");
+  assert.equal(b.description, `Pedido ${r.pedido.replace(/-/g, "")} Ingeniero Espuelistico`);
   assert.deepEqual(b.paymentMethod, { paymentMethodId: 2, bankCode: 1, userType: 0 });
   assert.equal(b.sandbox.isActive, false);
   assert.equal(b.urlConfirmation, "https://ingenieroespuelistico.com/api/sistecredito/confirmacion");
@@ -977,9 +982,9 @@ await prueba("Sistecrédito: el aviso se verifica consultando la transacción; a
 });
 
 await prueba("Sistecrédito: página de gracias, ambiente de pruebas y valor distinto", async () => {
-  const env = envSTC({ STC_AMBIENTE: "Staging", STC_SIMULAR: "Approved", SALUD_CLAVE: "c9" });
+  const env = envSTC({ STC_AMBIENTE: "Staging", SALUD_CLAVE: "c9" });
   const r = await (await pedidoSTC(env)).json();
-  assert.deepEqual(JSON.parse(crearSTC().cuerpo).sandbox, { isActive: true, status: "Approved" });
+  assert.deepEqual(JSON.parse(crearSTC().cuerpo).sandbox, { isActive: false, status: "Approved" }, "sin STC_SIMULAR, la transacción de Staging no es simulada");
   assert.equal(crearSTC().cabeceras.SCOrigen, "Staging");
   const id = (await pedidoGuardado(env, r.pedido)).stcId;
   let e = await (await estadoSTC(env, id, r.pedido)).json();
@@ -1060,19 +1065,61 @@ await prueba("Sistecrédito: la revisión de Conexiones dice exactamente qué fa
   assert.equal(llamadas.filter((l) => l.url.includes("credinet")).length, 0, "con claves mal pegadas no se llama a Sistecrédito");
   stc.clavesMalas = true;
   r = await probarSistecredito({ ...claves, STC_AMBIENTE: "Staging" });
-  assert.equal(r.ok, false); assert.match(r.error, /rechazó las claves \(HTTP 401: Access denied due to invalid subscription key/); assert.match(r.error, /ambiente Staging/);
+  assert.equal(r.ok, false); assert.match(r.error, /rechazó la consulta \(HTTP 401: Access denied due to invalid subscription key/); assert.match(r.error, /Ocp-Apim-Subscription-Key del ambiente Staging/);
   stc.clavesMalas = false;
   r = await probarSistecredito({ ...claves, STC_AMBIENTE: "Staging" });
   assert.equal(r.ok, true, JSON.stringify(r)); assert.match(r.prueba, /transacción simulada creada/);
   const b = JSON.parse(crearSTC().cuerpo);
-  assert.deepEqual(b.sandbox, { isActive: true, status: "Approved" }, "en pruebas la transacción es simulada"); assert.match(b.invoice, /^PRUEBA-/);
+  assert.deepEqual(b.sandbox, { isActive: true, status: "Approved" }, "en pruebas la transacción es simulada"); assert.match(b.invoice, /^PRUEBA[0-9A-Z]+$/);
   llamadas = [];
   r = await probarSistecredito({ ...claves, STC_AMBIENTE: "Production" });
-  assert.equal(r.ok, true); assert.ok(!crearSTC(), "en producción no crea transacciones");
+  assert.equal(r.ok, true, JSON.stringify(r)); assert.ok(!crearSTC(), "en producción no crea transacciones"); assert.match(r.prueba, /claves y tienda aceptadas/);
+  // Claves de producción usadas en Staging: la pasarela no encuentra la tienda (HTTP 685)
+  stc.sinConfiguracion = true;
+  r = await probarSistecredito({ ...claves, STC_AMBIENTE: "Staging" });
+  assert.equal(r.ok, false); assert.match(r.error, /HTTP 685: ImpossibleToRetrieveConfiguration error code: 601/);
+  assert.match(r.error, /no encuentra tu tienda en el ambiente Staging/); assert.match(r.error, /STC_AMBIENTE debe ser Production/);
+  stc.sinConfiguracion = false;
+  // En producción, con STC_SIMULAR y la opción aún oculta, crea una transacción SIMULADA
+  llamadas = [];
+  r = await probarSistecredito({ ...claves, STC_AMBIENTE: "Production", STC_SIMULAR: "Approved" }, { oculto: true });
+  assert.equal(r.ok, true); assert.deepEqual(JSON.parse(crearSTC().cuerpo).sandbox, { isActive: true, status: "Approved" });
+  llamadas = [];
+  r = await probarSistecredito({ ...claves, STC_AMBIENTE: "Production", STC_SIMULAR: "Approved" }, { oculto: false });
+  assert.ok(!crearSTC(), "con la opción visible a clientes, en producción nunca simula");
   // En la tienda, el error trae una referencia para saber qué pasó
   stc.clavesMalas = true;
   const res = await pedidoSTC(envSTC()); const e = await res.json();
   assert.equal(res.status, 502); assert.match(e.error, /\(ref\. 401\)/);
+});
+
+await prueba("Sistecrédito: prueba simulada en producción mientras la opción está oculta (nunca queda por despachar)", async () => {
+  const { Tienda } = await import("../servidor/catalogo.generado.js");
+  const env = envSTC({ STC_SIMULAR: "Approved", SALUD_CLAVE: "c9" });
+  const r = await (await pedidoSTC(env)).json();
+  assert.equal(r.ok, true, JSON.stringify(r));
+  assert.deepEqual(JSON.parse(crearSTC().cuerpo).sandbox, { isActive: true, status: "Approved" });
+  const factura = r.pedido.replace(/-/g, "");
+  assert.match(r.url, new RegExp(`^https://ingenieroespuelistico\\.com/gracias\\.html\\?paymentRef=[0-9a-f]{24}&transactionId=simulada&orderId=${factura}$`), "sin página de Sistecrédito, va directo a gracias");
+  const p = await pedidoGuardado(env, r.pedido);
+  assert.equal(p.stcSimulado, "Approved");
+  const e = await (await estadoSTC(env, p.stcId, r.pedido)).json();
+  assert.equal(e.estado, "approved"); assert.equal(e.simulado, true);
+  const p2 = await pedidoGuardado(env, r.pedido);
+  assert.equal(p2.etapa, "cancelado", "una simulación nunca queda por despachar"); assert.equal((p2.pagos || []).length, 0);
+  assert.match(p2.historial.at(-1).texto, /PRUEBA SIMULADA/);
+  assert.equal(telegrams().length, 1); assert.match(telegrams()[0], /PRUEBA SIMULADA · SISTECRÉDITO/); assert.match(telegrams()[0], /no despaches/);
+  assert.equal(await env.PEDIDOS.get(`abierto:${r.pedido}`), null);
+  await avisoSTC(env, { _id: p.stcId, invoice: factura });
+  assert.equal(telegrams().length, 1, "no repite el aviso");
+  // Con la opción visible a todos los clientes, STC_SIMULAR se ignora en producción
+  reiniciar();
+  Tienda.SISTECREDITO.activo = true;
+  try {
+    const r2 = await (await pedidoSTC(envSTC({ STC_SIMULAR: "Approved" }))).json();
+    assert.equal(r2.ok, true); assert.equal(JSON.parse(crearSTC().cuerpo).sandbox.isActive, false);
+    assert.match(r2.url, /^https:\/\/pagos\.sistecredito\.prueba\//);
+  } finally { Tienda.SISTECREDITO.activo = false; }
 });
 
 await prueba("país por número", async () => {
