@@ -22,3 +22,10 @@ Cloudflare (Worker con archivos estáticos, ver `wrangler.jsonc`) publica la car
 - Llamadas: el agente agenda con la misma agenda de la página (Google Calendar, `GOOGLE_CUENTA_SERVICIO`). Sin agenda activa, le manda la solicitud a Alexander por Telegram.
 - Pruebas sin internet: `node servidor/generar-catalogo.mjs && node pruebas/agente.prueba.mjs`.
 - **Nunca** subir chats de clientes a este repositorio: es público.
+
+## Sistecrédito (compra a cuotas)
+- Código: `servidor/sistecredito.js` (pasarela `api.credinet.co/pay`). Interruptor y mínimo: `SISTECREDITO` en `sitio/js/precios.js`.
+- Secretos en Cloudflare: `STC_SUSCRIPCION` (Ocp-Apim-Subscription-Key), `STC_TIENDA` (ApplicationKey / storeId), `STC_VENDEDOR` (ApplicationToken / vendorId).
+- Variables: `STC_AMBIENTE` = `Staging` (pruebas) o `Production`; opcional `STC_SIMULAR` = `Approved` o `Rejected` (solo en Staging).
+- Mientras `SISTECREDITO.activo` sea `false`, la opción solo aparece abriendo la página con `?probar-sistecredito`.
+- Avisos de Sistecrédito: `POST /api/sistecredito/confirmacion` (siempre se verifican consultando la transacción).

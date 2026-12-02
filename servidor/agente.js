@@ -746,6 +746,8 @@ function datosTienda(env) {
   l.push(`Envío propio internacional (estimado máximo): USD ${I.base} hasta 1 kg + USD ${I.porMedioKiloExtra} por cada medio kilo adicional, a: ${(I.paisesConTarifa || []).join(", ")}. Demás países: DHL.`);
   l.push(`NO se envía a: ${Object.values(N.paisesSinEnvio || {}).join(", ")}.`);
   l.push(`Nequi del negocio: ${env.PAGO_NEQUI ? String(env.PAGO_NEQUI).slice(0, 200) : "(no configurado: si piden Nequi, pásale el chat a Alexander)"}`);
+  const stc = T.SISTECREDITO || {};
+  if (stc.activo) l.push(`Compra a cuotas con Sistecrédito: solo en la tienda en línea (${N.sitio}), en Colombia${Number(stc.minimo) > 0 ? `, para compras desde ${pesos(stc.minimo)} con envío` : ""}. El cliente elige "Sistecrédito" al pagar, pone su cédula y confirma con un código que le llega al celular. Por WhatsApp no se puede pagar con Sistecrédito.`);
   l.push(`Horario de llamadas con Alexander: ${horarioLlamadas()}.`);
   l.push(`Fotos que puedes enviar (ids para el campo fotos): ${T.PRODUCTOS.map((p) => p.id).join(", ")}.`);
   // Preguntas frecuentes de la tienda, como apoyo. Las de regalos y pagos se omiten: las reglas del agente las cubren mejor.

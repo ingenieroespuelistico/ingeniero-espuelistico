@@ -406,6 +406,14 @@
   const isoPedido = () => (ubicacionPedido ? ubicacionPedido.iso() : "CO");
   const paypalDirecto = () => typeof PAYPAL !== "undefined" && PAYPAL.activo && isoPedido() !== "CO" && !paisSinEnvio()
     && (C.tieneTarifaInternacional(isoPedido()) || Boolean(envioElegido()));
+  // Sistecrédito: visible para todos con SISTECREDITO.activo; mientras tanto, solo abriendo la página con ?probar-sistecredito
+  const stcPrueba = (() => {
+    try {
+      if (new URLSearchParams(location.search).has("probar-sistecredito")) sessionStorage.setItem("ie-probar-stc", "1");
+      return sessionStorage.getItem("ie-probar-stc") === "1";
+    } catch (e) { return new URLSearchParams(location.search).has("probar-sistecredito"); }
+  })();
+  const stcVisible = () => typeof SISTECREDITO !== "undefined" && (SISTECREDITO.activo || stcPrueba);
   function pintarPagos() {
     const pais = ubicacionPedido ? ubicacionPedido.paisNombre() : "Colombia";
     const caja = $("#opciones-pago");
@@ -425,9 +433,12 @@
     }
     if (pais === "Colombia") {
       const habilitada = sub >= NEGOCIO.contraentregaMinimo;
+      const minSTC = stcVisible() ? Number(SISTECREDITO.minimo) || 0 : 0;
+      const stcHabilitado = sub >= minSTC;
       caja.innerHTML = `<legend>¿Cómo quieres pagar?</legend>
         <label class="opcion"><input type="radio" name="pago" value="Pago en línea (PSE, tarjeta, Efecty)" checked> Pago en línea: PSE, tarjeta o Efecty${typeof CUOTAS_SIN_INTERES !== "undefined" && CUOTAS_SIN_INTERES > 1 ? ` (hasta ${CUOTAS_SIN_INTERES} cuotas sin interés con tarjeta de crédito)` : ""}</label>
-        <label class="opcion" aria-disabled="${!habilitada}"><input type="radio" name="pago" value="Contraentrega" ${habilitada ? "" : "disabled"}> Contraentrega: pagas el envío en línea y los productos al recibir${habilitada ? "" : ` (desde ${pesos(NEGOCIO.contraentregaMinimo)})`}</label>`;
+        <label class="opcion" aria-disabled="${!habilitada}"><input type="radio" name="pago" value="Contraentrega" ${habilitada ? "" : "disabled"}> Contraentrega: pagas el envío en línea y los productos al recibir${habilitada ? "" : ` (desde ${pesos(NEGOCIO.contraentregaMinimo)})`}</label>
+        ${stcVisible() ? `<label class="opcion" aria-disabled="${!stcHabilitado}"><input type="radio" name="pago" value="Sistecrédito" ${stcHabilitado ? "" : "disabled"}> Sistecrédito: compra a cuotas con tu cupo Sistecrédito (te pide tu cédula y un código que llega a tu celular)${stcHabilitado ? "" : ` (desde ${pesos(minSTC)})`}${SISTECREDITO.activo ? "" : " · PRUEBA"}</label>` : ""}`;
     } else {
       caja.innerHTML = `<legend>¿Cómo quieres pagar?</legend>
         <label class="opcion"><input type="radio" name="pago" value="PayPal" checked> PayPal${paypalDirecto() ? ": pagas aquí mismo en dólares, con tu cuenta PayPal o tarjeta" : " (te enviamos el enlace de pago por WhatsApp con el envío incluido)"}</label>
@@ -442,11 +453,15 @@
   function textoConfirmar() {
     const pago = ($("#opciones-pago input[name=pago]:checked") || {}).value || "";
     const pp = pago === "PayPal" && paypalDirecto();
+    const stc = pago === "Sistecrédito";
     $("#boton-confirmar-texto").textContent = pago.startsWith("Pago en línea") ? "Confirmar pedido e ir a pago seguro"
-      : pago === "Contraentrega" ? "Confirmar contraentrega y pagar el envío" : pp ? "Confirmar pedido e ir a PayPal" : `Enviar pedido por WhatsApp para pagar con ${pago}`;
-    $("#sello-pago").hidden = !(pago.startsWith("Pago en línea") || pago === "Contraentrega" || pp);
+      : pago === "Contraentrega" ? "Confirmar contraentrega y pagar el envío" : pp ? "Confirmar pedido e ir a PayPal"
+      : stc ? "Confirmar pedido e ir a Sistecrédito" : `Enviar pedido por WhatsApp para pagar con ${pago}`;
+    $("#sello-pago").hidden = !(pago.startsWith("Pago en línea") || pago === "Contraentrega" || pp || stc);
     const sello = $("#sello-texto");
-    if (sello) sello.textContent = pp ? "Pago protegido por PayPal · Tus datos de pago no pasan por nuestra página" : "Pago protegido por Mercado Pago · Tus datos de pago no pasan por nuestra página";
+    if (sello) sello.textContent = pp ? "Pago protegido por PayPal · Tus datos de pago no pasan por nuestra página"
+      : stc ? "Crédito aprobado por Sistecrédito en su propia página · Tus datos del crédito no pasan por nuestra página"
+      : "Pago protegido por Mercado Pago · Tus datos de pago no pasan por nuestra página";
   }
   // Al cambiar la forma de pago se vuelve a cotizar: la contraentrega incluye el costo del recaudo
   $("#opciones-pago").addEventListener("change", () => { textoConfirmar(); actualizarEnvio(); });
@@ -640,6 +655,10 @@
     if (u && !u.ciudad()) return fallar("Elige o escribe tu ciudad.", $("#campo-ciudad"));
     const correo = ($("#campo-correo") || {}).value ? $("#campo-correo").value.trim() : "";
     if (correo && !/^[^\s@<>"']{1,64}@[^\s@<>"']{1,180}\.[a-z]{2,}$/i.test(correo)) return fallar("Revisa tu correo (o déjalo vacío).", $("#campo-correo"));
+    if (pagoElegido() === "Sistecrédito") {
+      if (!correo) return fallar("Para pagar con Sistecrédito escribe tu correo.", $("#campo-correo"));
+      if (!/^\d{5,12}$/.test(($("#campo-documento").value || "").replace(/[.\s]/g, ""))) return fallar("Para pagar con Sistecrédito escribe tu número de cédula, solo números.", $("#campo-documento"));
+    }
     if (!$("#pedido-acepto").checked) return fallar("Para confirmar, autoriza el tratamiento de tus datos.", $("#pedido-acepto"));
     error.textContent = "";
     const d = Object.fromEntries(new FormData(f));
@@ -658,7 +677,7 @@
       `País: ${paisNombre}`, `Región: ${u ? u.region() : ""}`, `Ciudad: ${u ? u.ciudad() : ""}`, `Dirección: ${d.direccion}`,
     ].filter(Boolean).join("\n");
     // En Colombia: pago en línea o contraentrega por Mercado Pago (el servidor recalcula precios y envío)
-    if (esColombia() && ((d.pago || "").startsWith("Pago en línea") || d.pago === "Contraentrega")) {
+    if (esColombia() && ((d.pago || "").startsWith("Pago en línea") || d.pago === "Contraentrega" || d.pago === "Sistecrédito")) {
       irAPagar(d, cel.numeroE164, texto);
       return;
     }
@@ -741,21 +760,23 @@
   async function irAPagar(d, celular, textoWA) {
     const boton = $("#boton-confirmar"), etiqueta = $("#boton-confirmar-texto"), error = $("#error-formulario");
     const textoAntes = etiqueta.textContent;
-    const contra = d.pago === "Contraentrega";
+    const contra = d.pago === "Contraentrega", stc = d.pago === "Sistecrédito";
     // Total que el cliente tiene en pantalla: el servidor lo compara con el que va a cobrar
     const totalVisto = cotizacion.estado === "listo" && cotizacion.datos ? (contra ? cotizacion.datos.valor : Math.round(subtotal()) + cotizacion.datos.valor) : undefined;
-    boton.disabled = true; etiqueta.textContent = "Abriendo el pago seguro…";
+    const abriendo = stc ? "Abriendo Sistecrédito… (puede tardar unos segundos)" : "Abriendo el pago seguro…";
+    boton.disabled = true; etiqueta.textContent = abriendo;
     try {
       const verificacion = await tokenTurnstile(etiqueta);
-      etiqueta.textContent = "Abriendo el pago seguro…";
+      etiqueta.textContent = abriendo;
       let r;
       try {
         r = await fetch("/api/pedido", {
-          method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout ? AbortSignal.timeout(25000) : undefined,
+          // Sistecrédito tarda más: primero crea la solicitud y luego entrega su enlace
+          method: "POST", headers: { "Content-Type": "application/json" }, signal: AbortSignal.timeout ? AbortSignal.timeout(stc ? 50000 : 25000) : undefined,
           body: JSON.stringify({
             verificacion, totalVisto,
-            pedido, pago: contra ? "contraentrega" : "en_linea", acepto: $("#pedido-acepto").checked,
-            cliente: { nombre: d.nombre, documento: d.documento, celular, correo: (d.correo || "").trim(), departamento: ubicacionPedido.region(), ciudad: ubicacionPedido.ciudad(), direccion: d.direccion },
+            pedido, pago: contra ? "contraentrega" : stc ? "sistecredito" : "en_linea", acepto: $("#pedido-acepto").checked,
+            cliente: { nombre: d.nombre, documento: stc ? d.documento.replace(/[.\s]/g, "") : d.documento, celular, correo: (d.correo || "").trim(), departamento: ubicacionPedido.region(), ciudad: ubicacionPedido.ciudad(), direccion: d.direccion },
           }),
         });
       } catch (e) { throw new Error("La conexión tardó demasiado."); }
@@ -765,8 +786,9 @@
         if (res.envio && cotizacion.datos) { cotizacion.datos = { ...cotizacion.datos, valor: res.envio.valor }; pintarEnvio(); }
         throw new Error(res.error);
       }
-      if (!res.ok || !res.url || !/^https:\/\/([a-z0-9-]+\.)*mercadopago\.com(\.[a-z]{2})?\//.test(res.url)) throw new Error(res.error || "No pudimos abrir el pago.");
-      try { sessionStorage.setItem("ie-ultimo-pedido", JSON.stringify({ pedido: res.pedido, total: res.total, ids: idsCatalogo() })); } catch (e) {}
+      const urlValida = stc ? /^https:\/\/[^\s"'<>]+$/i.test(res.url || "") : /^https:\/\/([a-z0-9-]+\.)*mercadopago\.com(\.[a-z]{2})?\//.test(res.url || "");
+      if (!res.ok || !res.url || !urlValida) throw new Error(res.error || "No pudimos abrir el pago.");
+      try { sessionStorage.setItem("ie-ultimo-pedido", JSON.stringify({ pedido: res.pedido, total: res.total, ids: idsCatalogo(), ...(stc ? { metodo: "sistecredito" } : {}) })); } catch (e) {}
       window.Medicion && Medicion.evento("InitiateCheckout", { value: res.total, num_items: pedido.length, content_ids: idsCatalogo(), content_type: "product" });
       location.href = res.url;
     } catch (e) {

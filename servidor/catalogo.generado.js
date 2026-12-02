@@ -282,6 +282,13 @@ const ENVIO_INTERNACIONAL_USD = {
 // de moneda (por ejemplo 5). 0 = no se suma nada.
 const PAYPAL = { activo: true, recargoPorcentaje: 0 };
 
+/* ---------- SISTECRÉDITO (compra a cuotas en Colombia) ----------
+   activo: true para mostrar "Sistecrédito" como forma de pago a todos los clientes. Hazlo solo cuando ya
+   estén las claves en Cloudflare (STC_SUSCRIPCION, STC_TIENDA, STC_VENDEDOR) y STC_AMBIENTE = Production.
+   Mientras esté en false, puedes probarlo tú abriendo la página con ?probar-sistecredito al final de la dirección.
+   minimo: compra mínima en pesos (productos + envío) para ofrecerlo. 0 = la decide Sistecrédito. */
+const SISTECREDITO = { activo: false, minimo: 0 };
+
 /* ---------- ENVÍO EN COLOMBIA (cotización automática con Envia) ---------- */
 // Siempre se cotiza con UNA transportadora (la del convenio de pago en casa). Si el cliente elige contraentrega,
 // la cotización incluye el costo del recaudo, así que el envío sale más caro.
@@ -594,5 +601,5 @@ const PREGUNTAS = [
 
 export const Tienda = {
   PRODUCTOS, PRECIOS, AJUSTE_EMPAQUE, CONTRAENTREGA_MINIMO, CUOTAS_SIN_INTERES, ENVIO_INTERNACIONAL_USD, ENVIO_NACIONAL,
-  NIVELES, PRESENTACIONES, REGALOS, MINIMO_PARES, PULGADAS, NEGOCIO, PREGUNTAS, PAYPAL, TASAS_RESPALDO, AGENDA, Calculo: window.Calculo,
+  NIVELES, PRESENTACIONES, REGALOS, MINIMO_PARES, PULGADAS, NEGOCIO, PREGUNTAS, PAYPAL, SISTECREDITO, TASAS_RESPALDO, AGENDA, Calculo: window.Calculo,
 };

@@ -100,7 +100,8 @@ export async function registrarPago(env, pago) {
   p.etapa = etapaTrasPago(p.etapa, pago.status);
   if (!igual || antes !== p.etapa) {
     p.historial = Array.isArray(p.historial) ? p.historial : [];
-    p.historial.push({ fecha: ahoraISO(), texto: `Mercado Pago: pago ${registro.id} ${pago.status}${antes !== p.etapa ? ` → ${ETAPAS[p.etapa] || p.etapa}` : ""}` });
+    const fuente = { sistecredito: "Sistecrédito", paypal: "PayPal" }[pago.payment_method_id] || "Mercado Pago";
+    p.historial.push({ fecha: ahoraISO(), texto: `${fuente}: pago ${registro.id} ${pago.status}${pago.payment_method_id === "sistecredito" && registro.detalle ? ` (${registro.detalle})` : ""}${antes !== p.etapa ? ` → ${ETAPAS[p.etapa] || p.etapa}` : ""}` });
     if (pago.status === "approved" && !p.pagadoEn) p.pagadoEn = registro.fecha;
     await guardarPedido(env, p);
   }
@@ -133,6 +134,12 @@ export async function registrarCliente(env, p) {
 
 /* ---------------- Recuperación de carritos abandonados ---------------- */
 const MOTIVOS_RECHAZO = {
+  // Sistecrédito (estado de la transacción)
+  Rejected: "Sistecrédito no aprobó el crédito",
+  Cancelled: "canceló la solicitud de crédito",
+  Expired: "se le venció el tiempo para aprobar el crédito (unos 15 min)",
+  Abandoned: "abandonó la solicitud de crédito",
+  Failed: "falló la solicitud de crédito",
   cc_rejected_insufficient_amount: "fondos insuficientes",
   cc_rejected_bad_filled_security_code: "código de seguridad errado",
   cc_rejected_bad_filled_date: "fecha de vencimiento errada",
@@ -162,6 +169,7 @@ function mensajeRecuperacion(p, edadMs) {
     `Vimos que tu pedido ${p.id} por ${dinero(p)} quedó sin pagar. ¿Tuviste algún inconveniente con el pago?`,
     p.pagoUrl ? `Si quieres terminarlo, este es tu enlace de pago seguro de Mercado Pago${vence ? ` (vale hasta el ${vence})` : ""}: ${p.pagoUrl}` : "",
     p.metodo === "paypal" ? "Si quieres, te enviamos un enlace nuevo de PayPal para terminarlo." : "",
+    p.metodo === "sistecredito" ? "Si quieres, te ayudamos a intentarlo de nuevo con Sistecrédito desde la página." : "",
     "Si prefieres otra forma de pago, dinos y te ayudamos.",
   ].filter(Boolean).join("\n\n");
   const cel = String((p.cliente && p.cliente.celular) || "").replace(/\D/g, "");
@@ -169,9 +177,11 @@ function mensajeRecuperacion(p, edadMs) {
   const rechazado = (p.pagos || []).filter((x) => x.estado === "rejected").pop();
   return [
     `🛒 <b>CARRITO SIN PAGAR</b> (lo dejó hace ${hace(edadMs)})`,
-    `Pedido: <b>${esc(p.id)}</b> · ${p.tipo === "contraentrega" ? "contraentrega (iba a pagar el envío)" : p.metodo === "paypal" ? "PayPal (dólares)" : "pago en línea"}`,
+    `Pedido: <b>${esc(p.id)}</b> · ${p.tipo === "contraentrega" ? "contraentrega (iba a pagar el envío)" : p.metodo === "paypal" ? "PayPal (dólares)" : p.metodo === "sistecredito" ? "Sistecrédito (a cuotas)" : "pago en línea"}`,
     `Total que iba a pagar: <b>${dinero(p)}</b>${p.tipo === "contraentrega" ? ` (y ${pesos(p.cobrarAlRecibir)} al recibir)` : ""}`,
-    rechazado ? `⚠️ Intentó pagar y ${p.metodo === "paypal" ? "PayPal" : "Mercado Pago"} lo rechazó: ${esc(MOTIVOS_RECHAZO[rechazado.detalle] || rechazado.detalle || "sin detalle")}` : null,
+    rechazado ? (p.metodo === "sistecredito"
+      ? `⚠️ Intentó pagar con Sistecrédito: ${esc(MOTIVOS_RECHAZO[rechazado.detalle] || rechazado.detalle || "no se aprobó")}`
+      : `⚠️ Intentó pagar y ${p.metodo === "paypal" ? "PayPal" : "Mercado Pago"} lo rechazó: ${esc(MOTIVOS_RECHAZO[rechazado.detalle] || rechazado.detalle || "sin detalle")}`) : null,
     "",
     `<b>Productos</b>\n${esc((p.productos || []).map((x) => "• " + x).join("\n"))}`,
     "",
@@ -215,7 +225,8 @@ export async function revisarAbandonados(env, avisar, ahora = Date.now(), opcion
     // PayPal: si ya aprobó pero no volvió a la página, se cobra sin esperar la hora
     if (opciones.rescatar && edad < RECUPERACION.maximoHoras * 3600 * 1000) {
       p = await leerPedido(env, id);
-      if (p && p.metodo === "paypal" && p.etapa === "por_pagar" && (await opciones.rescatar(p).catch(() => false))) { await borrar(); continue; }
+      if (p && ["paypal", "sistecredito"].includes(p.metodo) && p.etapa === "por_pagar" && (await opciones.rescatar(p).catch(() => false))) { await borrar(); continue; }
+      if (p && ["paypal", "sistecredito"].includes(p.metodo)) p = null; // se vuelve a leer: el rescate pudo registrar un rechazo
     }
     if (edad < RECUPERACION.esperarMinutos * MINUTO) continue;
     if (edad > RECUPERACION.maximoHoras * 3600 * 1000 || masReciente[cel].name !== k.name) { await borrar(); continue; }

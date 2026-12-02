@@ -10,7 +10,9 @@
   const datosCompra = Array.isArray(ultimo.ids) && ultimo.ids.length ? { content_ids: ultimo.ids, content_type: "product" } : {};
   const pago = limpio(q.get("payment_id")) || limpio(q.get("collection_id"));
   const orden = limpio(q.get("merchant_order_id"));
-  const pedido = limpio(q.get("external_reference")) || ultimo.pedido || "";
+  // Sistecrédito vuelve con paymentRef (su transacción) y orderId (nuestro número de pedido)
+  const stc = limpio(q.get("paymentRef"));
+  const pedido = limpio(q.get("external_reference")) || limpio(q.get("orderId")) || ultimo.pedido || "";
   const $ = (id) => document.getElementById(id);
   const pintar = (icono, titulo, texto) => { $("gracias-icono").textContent = icono; $("gracias-titulo").textContent = titulo; $("gracias-texto").textContent = texto; };
   const pesos = (n) => "$" + Math.round(n).toLocaleString("es-CO");
@@ -19,6 +21,54 @@
     $("gracias-pedido").textContent = `Pedido ${pedido}`;
     $("gracias-wa").href = `https://wa.me/573019580737?text=${encodeURIComponent("Hola, les escribo por mi pedido " + pedido)}`;
   }
+  // Resumen del pedido para guardar o imprimir (acuse de recibo)
+  const mostrarResumen = (d) => {
+    if (!(d.resumen && d.resumen.productos && d.resumen.productos.length)) return;
+    const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    const r = d.resumen, caja = $("gracias-resumen");
+    caja.innerHTML = `<h2>Resumen de tu pedido</h2><ul>${r.productos.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
+      ${r.regalo ? `<p>🎁 Regalo: ${esc(r.regalo)}</p>` : ""}
+      ${r.envio ? `<p>Envío${r.ciudad ? " a " + esc(r.ciudad) : ""}: ${pesos(r.envio.valor)}${r.envio.transportadora ? " · " + esc(r.envio.transportadora) : ""}${r.envio.dias ? " · " + esc(r.envio.dias) : ""}</p>` : ""}
+      <p><strong>Pagado: ${pesos(d.total)}</strong>${d.contraentrega ? ` · <strong>Pagas al recibir: ${pesos(r.cobrarAlRecibir)}</strong>` : ""}${d.medio === "sistecredito" ? " · con crédito Sistecrédito" : ""}</p>
+      <p class="gracias__nota">Esta página es la confirmación de tu compra: guárdala o toma una captura. <a href="#" id="imprimir">Imprimir o guardar en PDF</a></p>`;
+    caja.hidden = false;
+    const imp = document.getElementById("imprimir");
+    if (imp) imp.addEventListener("click", (e) => { e.preventDefault(); print(); });
+  };
+  // La compra se cuenta una sola vez en las estadísticas (aunque recargue la página)
+  const contarCompra = (d, extra = {}) => {
+    try { localStorage.removeItem("ie-pedido"); sessionStorage.removeItem("ie-ultimo-pedido"); } catch (e) {}
+    const ya = `ie-compra-${d.pedido}`;
+    let contada = false;
+    try { contada = localStorage.getItem(ya) === "1"; localStorage.setItem(ya, "1"); } catch (e) {}
+    if (!contada && window.Medicion) Medicion.evento("Purchase", { value: Math.round(d.total), ...extra, ...datosCompra });
+  };
+
+  // ----- Regreso desde Sistecrédito -----
+  if (stc) {
+    if (!/^[A-Za-z0-9_-]{8,64}$/.test(stc)) { pintar("ℹ️", "No se completó la compra", "Si ya aprobaste el crédito en Sistecrédito, escríbenos con tu número de pedido y lo confirmamos."); return; }
+    pintar("⏳", "Confirmando tu compra con Sistecrédito…", "No cierres esta página; puede tardar hasta 3 minutos.");
+    let d = null, fallos = 0;
+    // Sistecrédito puede tardar hasta 3 minutos en confirmar el resultado final
+    for (let intento = 0; intento < 40; intento++) {
+      try { d = await (await fetch(`/api/estado?${new URLSearchParams({ stc, pedido })}`, { cache: "no-store" })).json(); } catch (e) { d = null; }
+      if (d && d.ok && d.estado !== "pending") break;
+      if (!(d && d.ok) && ++fallos >= 5) break;
+      await espera(intento < 10 ? 3000 : 6000);
+    }
+    if (d && d.ok && d.estado === "approved") {
+      pintar("✅", "¡Compra aprobada con Sistecrédito!", `Sistecrédito aprobó tu compra por ${pesos(d.total)}. Despachamos el mismo día si compraste antes de las 4:00 p.m. (sábados antes de las 10:00 a.m.) y te escribimos por WhatsApp con la guía. Sistecrédito te envió a tu correo el plan de pagos de tus cuotas.`);
+      document.body.classList.add("gracias--ok");
+      mostrarResumen(d);
+      contarCompra(d);
+    } else if (d && d.ok && d.estado === "rejected") {
+      pintar("❌", "La compra con Sistecrédito no se completó", "No se aprobó el crédito o se canceló la solicitud, y no se hizo ningún cobro. Tu pedido sigue en la tienda: puedes intentarlo con otro medio de pago o escribirnos.");
+    } else {
+      pintar("⏳", "Estamos confirmando tu compra", "Si ya aprobaste el crédito en Sistecrédito, lo confirmamos en pocos minutos y te escribimos por WhatsApp. No tienes que pagar de nuevo. Si quieres, escríbenos con tu número de pedido.");
+    }
+    return;
+  }
+
   // ----- Regreso desde PayPal -----
   const pp = q.get("pp");
   if (pp === "cancelado") {
@@ -83,24 +133,8 @@
       ? `Mercado Pago confirmó el pago del envío (${pesos(d.total)}). Los productos los pagas al recibir. Te escribimos por WhatsApp con la guía de envío. Mercado Pago también te envió el comprobante a tu correo.`
       : `Mercado Pago confirmó tu pago de ${pesos(d.total)}. Despachamos el mismo día si pagaste antes de las 4:00 p.m. (sábados antes de las 10:00 a.m.). Te escribimos por WhatsApp con la guía. Mercado Pago también te envió el comprobante a tu correo.`);
     document.body.classList.add("gracias--ok");
-    try { localStorage.removeItem("ie-pedido"); sessionStorage.removeItem("ie-ultimo-pedido"); } catch (e) {}
-    // Acuse de recibo: resumen del pedido para guardar o imprimir
-    if (d.resumen && d.resumen.productos && d.resumen.productos.length) {
-      const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-      const r = d.resumen, caja = $("gracias-resumen");
-      caja.innerHTML = `<h2>Resumen de tu pedido</h2><ul>${r.productos.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>
-        ${r.regalo ? `<p>🎁 Regalo: ${esc(r.regalo)}</p>` : ""}
-        ${r.envio ? `<p>Envío${r.ciudad ? " a " + esc(r.ciudad) : ""}: ${pesos(r.envio.valor)}${r.envio.transportadora ? " · " + esc(r.envio.transportadora) : ""}${r.envio.dias ? " · " + esc(r.envio.dias) : ""}</p>` : ""}
-        <p><strong>Pagado: ${pesos(d.total)}</strong>${d.contraentrega ? ` · <strong>Pagas al recibir: ${pesos(r.cobrarAlRecibir)}</strong>` : ""}</p>
-        <p class="gracias__nota">Esta página es la confirmación de tu compra: guárdala o toma una captura. <a href="#" id="imprimir">Imprimir o guardar en PDF</a></p>`;
-      caja.hidden = false;
-      const imp = document.getElementById("imprimir");
-      if (imp) imp.addEventListener("click", (e) => { e.preventDefault(); print(); });
-    }
-    const ya = `ie-compra-${d.pedido}`;
-    let contada = false;
-    try { contada = localStorage.getItem(ya) === "1"; localStorage.setItem(ya, "1"); } catch (e) {}
-    if (!contada && window.Medicion) Medicion.evento("Purchase", { value: Math.round(d.total), ...datosCompra });
+    mostrarResumen(d);
+    contarCompra(d);
   } else if (d && d.ok && (d.estado === "pending" || d.estado === "in_process" || d.estado === "authorized")) {
     pintar("⏳", "Tu pago está en proceso", d.medio === "efecty"
       ? "Paga el código de Efecty antes de que venza. Cuando Mercado Pago nos confirme, despachamos y te escribimos por WhatsApp."
