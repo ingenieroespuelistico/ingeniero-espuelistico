@@ -756,7 +756,7 @@ function datosTienda(env) {
   const combos = (vw.combos || []).filter((c) => !c.hasta || c.hasta >= hoyCO);
   if (combos.length) {
     l.push("COMBOS (precio fijo, solo por WhatsApp):");
-    for (const c of combos) l.push(`- ${c.nombre}: ${pesos(c.precio)}. Incluye: ${(c.incluye || []).join("; ")}.${c.hasta ? ` Válido hasta el ${c.hasta}.` : ""}`);
+    for (const c of combos) l.push(`- ${c.nombre}: ${pesos(c.precio)}. Incluye: ${(c.incluye || []).join("; ")}.${c.condiciones ? ` Condiciones: ${c.condiciones}.` : ""}${c.envio ? ` Envío: ${c.envio}.` : ""}${c.hasta ? ` Válido hasta el ${c.hasta}.` : ""}`);
   }
   if (stc.activo) l.push(`Compra a cuotas con Sistecrédito: solo en la tienda en línea (${N.sitio}), en Colombia${Number(stc.minimo) > 0 ? `, para compras desde ${pesos(stc.minimo)} con envío` : ""}. El cliente elige "Sistecrédito" al pagar, pone su cédula y confirma con un código que le llega al celular. Por WhatsApp no se puede pagar con Sistecrédito.`);
   l.push(`Horario de llamadas con Alexander: ${horarioLlamadas()}.`);

@@ -1164,7 +1164,7 @@ await prueba("Talía conoce las placas inteligentes y el combo navideño (y el c
   const sistema = alModelo()[0].system;
   assert.match(sistema, /Placas inteligentes NFC \(Placas con chip NFC; la app es totalmente gratis\): 50 por \$210\.000; 100 por \$399\.000\./);
   assert.match(sistema, /Contraentrega: el cliente solo paga el envío por adelantado/);
-  assert.match(sistema, /Combo navideño: \$360\.000\. Incluye: 80 pares de espuelas en caja; 1 cera delgada; 2 docenas de patapioja sintética: 1 negra y 1 amarilla\./);
+  assert.match(sistema, /Combo navideño: \$360\.000\. Incluye: 80 pares de espuelas en caja; 1 cera delgada; 2 docenas de patapioja sintética: 1 negra y 1 amarilla\. Condiciones: El cliente escoge la referencia de espuela que quiera \(cualquiera del catálogo\), solo en medida 40 líneas\. Envío: Gratis si paga por adelantado; si es contraentrega, el envío lo paga el cliente\. Válido hasta el 2026-12-31\./);
   assert.match(sistema, /si el cliente pide más información \(cómo funcionan, la app/i);
   assert.equal(telegrams().length, 0, "dar el precio no pasa el chat");
   // Combo con fecha vencida: Talía ya no lo ofrece
