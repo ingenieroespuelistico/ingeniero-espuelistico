@@ -186,7 +186,7 @@
     caja.innerHTML = `<p class="vacio">Revisando…</p>`;
     try {
       const c = (await api("conexiones")).conexiones;
-      const extra = (k, x) => k === "mercadoPago" && x.ok ? (x.cuentaDePrueba ? " · cuenta de PRUEBA" : " · cuenta real") : k === "paypal" && x.ok ? ` · ${x.modo}` : k === "sistecredito" && x.ambiente ? ` · ${x.ambiente === "Production" ? "cobros reales" : "PRUEBAS (Staging)"}${x.ok && x.prueba ? " · " + x.prueba : ""}${!x.ok && x.claves ? " · largo de las claves: " + x.claves : ""}` : k === "googleCalendar" && x.ok ? ` · ${x.calendario}` : k === "telegram" && x.ok && x.bot ? ` · @${x.bot}` : "";
+      const extra = (k, x) => k === "mercadoPago" && x.ok ? (x.cuentaDePrueba ? " · cuenta de PRUEBA" : " · cuenta real") : k === "paypal" && x.ok ? ` · ${x.modo}` : k === "sistecredito" && x.ambiente ? ` · ${x.ambiente === "Production" ? "cobros reales" : "PRUEBAS (Staging)"}${x.ok && x.prueba ? " · " + x.prueba : ""}${!x.ok && x.claves ? " · largo de las claves: " + x.claves : ""}` : k === "googleCalendar" && x.ok ? ` · ${x.calendario}` : k === "telegram" && x.ok && x.bot ? ` · @${x.bot}${x.chat ? " → " + x.chat : ""}` : "";
       caja.innerHTML = `<ul class="linea-tiempo">${Object.keys(NOMBRES_CONEXION).filter((k) => c[k]).map((k) => `<li>${c[k].ok ? "✅" : "❌"} <b>${esc(NOMBRES_CONEXION[k])}</b>${esc(extra(k, c[k]))}${!c[k].ok && (c[k].error || c[k].estado) ? `<small>${esc(c[k].error || "Error " + c[k].estado)}</small>` : ""}</li>`).join("")}</ul><p class="ayuda">Versión del servidor: ${esc(c.version)}</p>`;
     } catch (e) { caja.innerHTML = `<p class="vacio">${esc(e.message)}</p>`; }
   }

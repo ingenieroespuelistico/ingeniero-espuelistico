@@ -10,7 +10,8 @@ const { ejecutar, paisPorNumero, agendaEnOrden, saludoSegunHora, quitarSaludo, n
 
 /* ---------- simulaciones ---------- */
 let llamadas = [], guion = [], historial = [], nEnv = 0, enviaFalla = false, ocupadoGoogle = [];
-let stc = { n: 0, tx: new Map(), crear: null, alConsultar: null, clavesMalas: false, sinConfiguracion: false }; // transacciones simuladas de Sistecrédito
+let stc = { n: 0, tx: new Map(), crear: null, alConsultar: null, clavesMalas: false, sinConfiguracion: false };
+let tgFalla = null; // respuesta de error de Telegram a simular // transacciones simuladas de Sistecrédito
 const calendarioGoogle = new Map(); let nCal = 0; // citas simuladas: id → { start, end, summary }
 const J = (d, s = 200) => new Response(JSON.stringify(d), { status: s, headers: { "content-type": "application/json" } });
 globalThis.fetch = async (url, op = {}) => {
@@ -20,7 +21,11 @@ globalThis.fetch = async (url, op = {}) => {
   if (url.startsWith("https://zernio.com/api/v1/inbox/conversations/") && metodo === "GET") return J({ messages: [...historial].reverse(), pagination: { hasMore: false } });
   if (url.startsWith("https://zernio.com/api/v1/inbox/conversations/") && metodo === "POST") return J({ success: true, data: { messageId: "wamid.AG" + (++nEnv), conversationId: "conv1" } });
   if (url.startsWith("https://api.anthropic.com/")) { const r = guion.shift(); return r ? (r.estado ? J(r.cuerpo, r.estado) : J(r)) : J({ error: "sin guion" }, 500); }
-  if (url.startsWith("https://api.telegram.org/")) return J({ ok: true });
+  if (url.startsWith("https://api.telegram.org/")) {
+    if (url.endsWith("/getMe")) return J({ ok: true, result: { username: "espuelas_avisos_bot" } });
+    if (tgFalla) return J(tgFalla, 400);
+    return J({ ok: true, result: { message_id: 1, chat: { id: 5551234, first_name: "Alexander", type: "private" } } });
+  }
   if (url === "https://api.envia.com/locate") return J({ city: "05001000", state: "AN", name: "Medellín" });
   if (url === "https://api.envia.com/ship/rate/" && enviaFalla) return J({ meta: "error", error: { message: "Token inválido" } }, 401);
   if (url === "https://api.envia.com/ship/rate/") return J({ data: [
@@ -107,12 +112,12 @@ async function webhook(env, ev, firma) {
   return worker.default.fetch(new Request("https://ingenieroespuelistico.com/api/whatsapp", { method: "POST", body: cuerpo, headers: { "X-Zernio-Signature": f } }), env, ctx);
 }
 const chat = (env) => env.CONVERSACIONES_WA._inst.get(CID);
-const reiniciar = () => { llamadas = []; guion = []; historial = []; nEnv = 0; enviaFalla = false; ocupadoGoogle = []; calendarioGoogle.clear(); nCal = 0; stc = { n: 0, tx: new Map(), crear: null, alConsultar: null, clavesMalas: false, sinConfiguracion: false }; };
+const reiniciar = () => { llamadas = []; guion = []; historial = []; nEnv = 0; enviaFalla = false; ocupadoGoogle = []; calendarioGoogle.clear(); nCal = 0; stc = { n: 0, tx: new Map(), crear: null, alConsultar: null, clavesMalas: false, sinConfiguracion: false }; tgFalla = null; };
 const usoHerramienta = (id, name, input) => ({ content: [{ type: "tool_use", id, name, input }] });
 const responder = (input) => usoHerramienta("tfin", "responder", { ceder: false, avisar: false, resumen: "", ...input });
 const envios = () => llamadas.filter((l) => l.url.includes("zernio.com") && l.metodo === "POST").map((l) => JSON.parse(l.cuerpo));
 const alModelo = () => llamadas.filter((l) => l.url.startsWith("https://api.anthropic.com/")).map((l) => JSON.parse(l.cuerpo));
-const telegrams = () => llamadas.filter((l) => l.url.includes("api.telegram.org")).map((l) => JSON.parse(l.cuerpo).text);
+const telegrams = () => llamadas.filter((l) => l.url.includes("api.telegram.org") && l.url.endsWith("/sendMessage")).map((l) => JSON.parse(l.cuerpo).text);
 
 let pasaron = 0;
 async function prueba(nombre, fn) { reiniciar(); await fn(); pasaron++; console.log("✔", nombre); }
@@ -1120,6 +1125,27 @@ await prueba("Sistecrédito: prueba simulada en producción mientras la opción 
     assert.equal(r2.ok, true); assert.equal(JSON.parse(crearSTC().cuerpo).sandbox.isActive, false);
     assert.match(r2.url, /^https:\/\/pagos\.sistecredito\.prueba\//);
   } finally { Tienda.SISTECREDITO.activo = false; }
+});
+
+await prueba("Telegram: la revisión de Conexiones envía un mensaje de prueba y dice a qué chat llegó o por qué no", async () => {
+  const env = nuevoEnv({ ADMIN_CLAVE: "clave-admin-larga-1234567890" });
+  let c = (await app(env, "conexiones")).conexiones.telegram;
+  assert.equal(c.ok, true, JSON.stringify(c)); assert.equal(c.bot, "espuelas_avisos_bot"); assert.equal(c.chat, "Alexander");
+  assert.match(telegrams().at(-1), /Prueba de conexión desde la app de pedidos/);
+  const prueba = JSON.parse(llamadas.filter((l) => l.url.endsWith("/sendMessage")).at(-1).cuerpo);
+  assert.equal(prueba.disable_notification, true, "el mensaje de prueba no suena");
+  tgFalla = { ok: false, error_code: 403, description: "Forbidden: bot was blocked by the user" };
+  c = (await app(env, "conexiones")).conexiones.telegram;
+  assert.equal(c.ok, false); assert.match(c.error, /bot was blocked by the user/); assert.match(c.error, /toca Iniciar/);
+  tgFalla = { ok: false, error_code: 400, description: "Bad Request: group chat was upgraded to a supergroup chat", parameters: { migrate_to_chat_id: -1001234567890 } };
+  c = (await app(env, "conexiones")).conexiones.telegram;
+  assert.match(c.error, /TELEGRAM_CHAT_ID = -1001234567890/);
+  tgFalla = { ok: false, error_code: 400, description: "Bad Request: chat not found" };
+  c = (await app(env, "conexiones")).conexiones.telegram;
+  assert.match(c.error, /chat not found/); assert.match(c.error, /escríbele \/start/);
+  tgFalla = null;
+  c = (await app({ ...env, TELEGRAM_CHAT_ID: "" }, "conexiones")).conexiones.telegram;
+  assert.match(c.error, /Falta TELEGRAM_CHAT_ID/);
 });
 
 await prueba("país por número", async () => {

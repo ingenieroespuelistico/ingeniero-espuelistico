@@ -28,7 +28,7 @@ import { crearPQR, consultarPQR } from "./pqr.js";
 import { atenderWhatsApp, diagnosticoWhatsApp, conectarAgente, modoAgente, ConversacionWA, agendaEnOrden, central } from "./agente.js";
 import { sistecreditoListo, ambienteSTC, esPrueba, iniciarPago, consultarTransaccion, estadoDe, estadoTienda, idValido, probarSistecredito, simulacion, pedidoDeFactura, noExiste } from "./sistecredito.js";
 
-const VERSION = "2026-12-01.5";
+const VERSION = "2026-12-01.6";
 const C = Tienda.Calculo;
 
 // Agente de WhatsApp: la "memoria" de cada chat (Durable Object) se exporta aquí y usa las mismas
@@ -1181,6 +1181,37 @@ async function diagnostico(env) {
   };
 }
 
+// Telegram: no basta con que el bot exista. Envía un mensaje de prueba (sin sonido) y dice a qué chat llegó,
+// o el error exacto de Telegram (chat equivocado, bot bloqueado, grupo que cambió de número…).
+async function probarTelegram(env) {
+  const t = String(env.TELEGRAM_TOKEN || "").trim().replace(/^bot/i, "");
+  const chat = String(env.TELEGRAM_CHAT_ID || "").trim();
+  if (!t) return { ok: false, error: "Falta TELEGRAM_TOKEN en Cloudflare" };
+  const me = await (await fetchT(`https://api.telegram.org/bot${t}/getMe`)).json().catch(() => ({}));
+  if (!me.ok) return { ok: false, error: `Telegram rechazó el token del bot: ${me.description || "sin respuesta"}` };
+  const bot = me.result && me.result.username;
+  if (!chat) return { ok: false, bot, error: "Falta TELEGRAM_CHAT_ID en Cloudflare" };
+  if (/\s|["']/.test(String(env.TELEGRAM_CHAT_ID))) return { ok: false, bot, error: "TELEGRAM_CHAT_ID tiene espacios o comillas: pega solo el número" };
+  const r = await fetchT(`https://api.telegram.org/bot${t}/sendMessage`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ chat_id: chat, text: `🔧 Prueba de conexión desde la app de pedidos (versión ${VERSION}). Si ves este mensaje, los avisos llegan a este chat.`, disable_notification: true }),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (d.ok) {
+    const c = (d.result && d.result.chat) || {};
+    const nombre = c.title || [c.first_name, c.last_name].filter(Boolean).join(" ") || c.username || c.id;
+    return { ok: true, bot, chat: `${nombre}${c.type && c.type !== "private" ? ` (${c.type})` : ""}` };
+  }
+  const nuevo = d.parameters && d.parameters.migrate_to_chat_id;
+  const desc = String(d.description || `HTTP ${r.status}`);
+  const pista = nuevo ? ` El grupo cambió de número: pon TELEGRAM_CHAT_ID = ${nuevo}.`
+    : /blocked/i.test(desc) ? " Abre el chat con el bot en Telegram y toca Iniciar (o desbloquéalo)."
+    : /chat not found/i.test(desc) ? " El número del chat no es correcto, o nunca le escribiste al bot: escríbele /start y revisa TELEGRAM_CHAT_ID."
+    : /kicked|not a member/i.test(desc) ? " El bot ya no está en el grupo: vuelve a agregarlo."
+    : "";
+  return { ok: false, bot, error: `Telegram no entregó el mensaje de prueba: ${desc}.${pista}` };
+}
+
 async function revisarConexiones(env) {
   const probar = async (fn) => { try { return await fn(); } catch (e) { return { ok: false, error: String(e.message || e).slice(0, 120) }; } };
   const [mercadoPago, telegramOk, envia] = await Promise.all([
@@ -1189,12 +1220,7 @@ async function revisarConexiones(env) {
       const d = await r.json();
       return { ok: r.ok, pais: d.site_id, cuentaDePrueba: Array.isArray(d.tags) ? d.tags.includes("test_user") : undefined };
     }),
-    probar(async () => {
-      const t = String(env.TELEGRAM_TOKEN || "").trim().replace(/^bot/i, "");
-      const r = await fetchT(`https://api.telegram.org/bot${t}/getMe`);
-      const d = await r.json();
-      return { ok: Boolean(d.ok), bot: d.result && d.result.username, error: d.ok ? undefined : d.description };
-    }),
+    probar(() => probarTelegram(env)),
     probar(async () => {
       const r = await fetchT("https://queries.envia.com/carrier?country_code=CO", { headers: { Authorization: `Bearer ${env.ENVIA_TOKEN}` } });
       return { ok: r.ok, estado: r.status };
