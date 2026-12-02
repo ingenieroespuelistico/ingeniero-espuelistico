@@ -414,6 +414,8 @@
     } catch (e) { return new URLSearchParams(location.search).has("probar-sistecredito"); }
   })();
   const stcVisible = () => typeof SISTECREDITO !== "undefined" && (SISTECREDITO.activo || stcPrueba);
+  // Sellos y textos de Sistecrédito en la página: solo si está activo
+  if (!(typeof SISTECREDITO !== "undefined" && SISTECREDITO.activo)) $$("[data-sistecredito]").forEach((el) => { el.hidden = true; });
   function pintarPagos() {
     const pais = ubicacionPedido ? ubicacionPedido.paisNombre() : "Colombia";
     const caja = $("#opciones-pago");
