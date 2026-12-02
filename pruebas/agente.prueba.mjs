@@ -1100,6 +1100,9 @@ await prueba("Sistecrédito: la revisión de Conexiones dice exactamente qué fa
 
 await prueba("Sistecrédito: prueba simulada en producción mientras la opción está oculta (nunca queda por despachar)", async () => {
   const { Tienda } = await import("../servidor/catalogo.generado.js");
+  const activoOriginal = Tienda.SISTECREDITO.activo;
+  Tienda.SISTECREDITO.activo = false; // opción oculta: se puede simular
+  try {
   const env = envSTC({ STC_SIMULAR: "Approved", SALUD_CLAVE: "c9" });
   const r = await (await pedidoSTC(env)).json();
   assert.equal(r.ok, true, JSON.stringify(r));
@@ -1125,6 +1128,7 @@ await prueba("Sistecrédito: prueba simulada en producción mientras la opción 
     assert.equal(r2.ok, true); assert.equal(JSON.parse(crearSTC().cuerpo).sandbox.isActive, false);
     assert.match(r2.url, /^https:\/\/pagos\.sistecredito\.prueba\//);
   } finally { Tienda.SISTECREDITO.activo = false; }
+  } finally { Tienda.SISTECREDITO.activo = activoOriginal; }
 });
 
 await prueba("Telegram: la revisión de Conexiones envía un mensaje de prueba y dice a qué chat llegó o por qué no", async () => {

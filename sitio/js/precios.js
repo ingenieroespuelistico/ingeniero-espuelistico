@@ -84,7 +84,7 @@ const PAYPAL = { activo: true, recargoPorcentaje: 0 };
    estén las claves en Cloudflare (STC_SUSCRIPCION, STC_TIENDA, STC_VENDEDOR) y STC_AMBIENTE = Production.
    Mientras esté en false, puedes probarlo tú abriendo la página con ?probar-sistecredito al final de la dirección.
    minimo: compra mínima en pesos (productos + envío) para ofrecerlo. 0 = la decide Sistecrédito. */
-const SISTECREDITO = { activo: false, minimo: 0 };
+const SISTECREDITO = { activo: true, minimo: 0 };
 
 /* ---------- ENVÍO EN COLOMBIA (cotización automática con Envia) ---------- */
 // Siempre se cotiza con UNA transportadora (la del convenio de pago en casa). Si el cliente elige contraentrega,
