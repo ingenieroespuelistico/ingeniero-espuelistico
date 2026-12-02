@@ -19,16 +19,16 @@
 //   Tarea programada (cada 20 min) → avisa por Telegram los carritos que quedaron sin pagar
 
 import { Tienda } from "./catalogo.generado.js";
-import { registrarPedidoWeb, registrarPago, revisarAbandonados, leerPedido, leerCliente, guardarPedido, ETAPAS } from "./pedidos.js";
+import { registrarPedidoWeb, registrarPago, revisarAbandonados, leerPedido, leerCliente, ETAPAS } from "./pedidos.js";
 import { paypalListo, crearOrden, capturarOrden, consultarOrden, ESTADO_PAYPAL, probarPaypal } from "./paypal.js";
 import { atenderAdmin, resumenDiario } from "./admin.js";
 import { cuentaServicio, calendarioId, ocupado, crearEvento, moverEvento, borrarEvento } from "./calendario.js";
 import { enviarConfirmacion, correoValido } from "./correo.js";
 import { crearPQR, consultarPQR } from "./pqr.js";
 import { atenderWhatsApp, diagnosticoWhatsApp, conectarAgente, modoAgente, ConversacionWA, agendaEnOrden, central } from "./agente.js";
-import { sistecreditoListo, ambienteSTC, esPrueba, iniciarPago, consultarTransaccion, estadoDe, estadoTienda, idValido, probarSistecredito, simulacion, pedidoDeFactura, noExiste } from "./sistecredito.js";
+import { sistecreditoListo, ambienteSTC, esPrueba, iniciarPago, consultarTransaccion, estadoDe, estadoTienda, idValido, probarSistecredito } from "./sistecredito.js";
 
-const VERSION = "2026-12-01.4";
+const VERSION = "2026-12-01.3";
 const C = Tienda.Calculo;
 
 // Agente de WhatsApp: la "memoria" de cada chat (Durable Object) se exporta aquí y usa las mismas
@@ -797,9 +797,7 @@ async function rescatarPaypal(env, p) {
 // Crea la transacción, espera la URL de Sistecrédito y guarda el pedido "por pagar". El pago se confirma después
 // por el aviso (/api/sistecredito/confirmacion), por la página de gracias o por la tarea programada.
 async function pagarConSistecredito(env, request, url, { id, total, subtotal, envio, cliente, lineas, resumen, regalo }) {
-  // Simulación (sandbox) solo en pruebas, o en producción mientras la opción esté oculta a los clientes
-  const simular = simulacion(env, !(Tienda.SISTECREDITO || {}).activo);
-  const r = await iniciarPago(env, { id, total, cliente, origen: url.origin, ip: request.headers.get("CF-Connecting-IP") || "", simular });
+  const r = await iniciarPago(env, { id, total, cliente, origen: url.origin, ip: request.headers.get("CF-Connecting-IP") || "" });
   if (!r.ok) {
     console.error("Sistecrédito no abrió el pago", id, r.detalle || "");
     return error(r.error, 502);
@@ -812,8 +810,8 @@ async function pagarConSistecredito(env, request, url, { id, total, subtotal, en
       lineas, productos: resumen, regalo: regalo ? `${regalo.pares} pares de patapioja sintética` : "",
       envio: { valor: envio.valor, transportadora: envio.transportadora, servicio: envio.servicio, dias: envio.dias, pesoKg: envio.pesoKg, recaudo: 0 },
       cliente: { ...cliente, pais: "CO", destino: `${cliente.direccion}, ${cliente.ciudad} (${cliente.departamento})` },
-      stcId: r.id, stcAmbiente: ambienteSTC(env), ...(simular ? { stcSimulado: simular } : {}),
-      pagos: [], historial: [{ fecha: ahora, texto: `Pedido creado en la página; enviado a Sistecrédito (transacción ${r.id}${simular ? `, PRUEBA SIMULADA: ${simular}` : esPrueba(env) ? ", ambiente de PRUEBAS" : ""})` }],
+      stcId: r.id, stcAmbiente: ambienteSTC(env),
+      pagos: [], historial: [{ fecha: ahora, texto: `Pedido creado en la página; enviado a Sistecrédito (transacción ${r.id}${esPrueba(env) ? ", ambiente de PRUEBAS" : ""})` }],
     }).catch((e) => console.error("KV pedido Sistecrédito", e && e.message));
   }
   return json({ ok: true, pedido: id, total, envio: { valor: envio.valor, transportadora: envio.transportadora }, url: r.url, medio: "sistecredito" });
@@ -825,19 +823,17 @@ async function procesarSistecredito(env, id, pedidoEsperado = "") {
   if (!idValido(id)) return { estado: "ajeno" };
   const g = await consultarTransaccion(env, id).catch((e) => { console.error("Sistecrédito consulta", e && e.message); return null; });
   if (!g) return { reintentar: true };
-  // "No existe" (708/735) = aviso falso o de otra tienda. Configuración (685…), claves o caída de Sistecrédito: reintentar
-  if (!g.ok) { if (noExiste(g)) return { estado: "ajeno" }; console.error("Sistecrédito consulta", g.http, g.codigo, g.mensaje); return { reintentar: true }; }
+  // 400/404 = esa transacción no existe (aviso falso o de otra tienda). 401/403/5xx = falla de claves o de Sistecrédito: reintentar
+  if (!g.ok) { if (g.http !== 400 && g.http !== 404) { console.error("Sistecrédito consulta", g.http, g.codigo, g.mensaje); return { reintentar: true }; } return { estado: "ajeno" }; }
   const d = g.data;
   // Debe ser la transacción pedida, de esta tienda y de un pedido de la página
   if (String(d._id || "") !== id) return { estado: "ajeno" };
   if (d.storeId && String(d.storeId) !== String(env.STC_TIENDA || "").trim()) return { estado: "ajeno" };
-  const pedido = pedidoDeFactura(d.invoice);
-  if (!pedido || (pedidoEsperado && (pedidoDeFactura(pedidoEsperado) || pedidoEsperado) !== pedido)) return { estado: "ajeno" };
+  const pedido = String(d.invoice || "");
+  if (!/^IE-\d{8}-[0-9A-F]{6}$/.test(pedido) || (pedidoEsperado && pedidoEsperado !== pedido)) return { estado: "ajeno" };
   const est = estadoDe(d), estado = estadoTienda(est), valor = Math.round(Number(d.value) || 0);
   if (estado === "pending") return { estado, pedido, total: valor };
   const p0 = env.PEDIDOS ? await leerPedido(env, pedido).catch(() => null) : null;
-  // Prueba simulada: no es plata. Se anota, se avisa como PRUEBA y el pedido queda cancelado (nunca "por despachar")
-  if (p0 && p0.stcSimulado) return await cerrarSimulacion(env, p0, id, est, estado, valor);
   // Si Sistecrédito aprobó un valor distinto al del pedido, no se marca pagado: Alexander lo revisa
   if (estado === "approved" && p0 && Math.round(Number(p0.total)) !== valor) {
     const clave = `aviso:stc:${id}:valor`;
@@ -881,20 +877,6 @@ function mensajeSistecredito(p, pedido, valor, d, prueba) {
   ].filter((x) => x !== null).join("\n");
 }
 
-async function cerrarSimulacion(env, p, id, est, estado, valor) {
-  const clave = `aviso:stc:${id}:simulado`;
-  if (!(await yaAvisado(env, clave))) {
-    p.etapa = "cancelado";
-    p.historial = Array.isArray(p.historial) ? p.historial : [];
-    p.historial.push({ fecha: new Date().toISOString(), texto: `PRUEBA SIMULADA de Sistecrédito: respondió ${est} (no es un pago real) → Cancelado` });
-    await guardarPedido(env, p);
-    await env.PEDIDOS.delete(`abierto:${p.id}`);
-    if (!(await telegram(env, `🧪 <b>PRUEBA SIMULADA · SISTECRÉDITO</b>\nPedido <b>${esc(p.id)}</b>: Sistecrédito respondió <b>${esc(est)}</b> por ${pesos(valor)}.\nEs una simulación: <b>no es un pago real, no despaches</b>. El pedido quedó cancelado.\nLa conexión con Sistecrédito funciona de punta a punta.`))) return { reintentar: true };
-    await marcarAvisado(env, clave);
-  }
-  return { estado, pedido: p.id, total: valor, simulado: true };
-}
-
 // Aviso de Sistecrédito (POST con el cuerpo de la transacción, o GET con los mismos datos en la dirección)
 async function confirmacionSistecredito(request, url, env) {
   let d;
@@ -915,9 +897,9 @@ async function estadoSistecredito(id, ref, env) {
   const r = await procesarSistecredito(env, id, ref);
   if (r.reintentar) return error("No pudimos consultar Sistecrédito", 502);
   if (!r.pedido) return error("No encontramos ese pago", 404);
-  const base = { ok: true, estado: r.estado, medio: "sistecredito", contraentrega: false, ...(r.simulado ? { simulado: true } : {}) };
+  const base = { ok: true, estado: r.estado, medio: "sistecredito", contraentrega: false };
   if (!ref) return json(base);
-  const ped = env.PEDIDOS ? await leerPedido(env, r.pedido).catch(() => null) : null;
+  const ped = env.PEDIDOS ? await leerPedido(env, ref).catch(() => null) : null;
   const resumen = ped ? { productos: ped.productos || [], regalo: ped.regalo || "", envio: ped.envio ? { valor: ped.envio.valor, transportadora: ped.envio.transportadora || "", dias: ped.envio.dias || "" } : null, cobrarAlRecibir: 0, ciudad: (ped.cliente && ped.cliente.ciudad) || "" } : null;
   return json({ ...base, pedido: r.pedido, total: r.total, valorPedido: r.total, resumen });
 }
@@ -1170,7 +1152,7 @@ async function diagnostico(env) {
       const lista = await ocupado(env, calendarioId(env, Tienda.NEGOCIO.correo), ahora.toISOString(), new Date(ahora.getTime() + 7 * 86400000).toISOString());
       return { ok: true, calendario: calendarioId(env, Tienda.NEGOCIO.correo), ocupadosEstaSemana: lista.length };
     }),
-    probar(() => probarSistecredito(env, { oculto: !(Tienda.SISTECREDITO || {}).activo })),
+    probar(() => probarSistecredito(env)),
   ]);
   return {
     ...base, paypal, googleCalendar: google, sistecredito,

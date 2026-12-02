@@ -12,9 +12,7 @@
   const orden = limpio(q.get("merchant_order_id"));
   // Sistecrédito vuelve con paymentRef (su transacción) y orderId (nuestro número de pedido)
   const stc = limpio(q.get("paymentRef"));
-  // Sistecrédito devuelve el número de pedido sin guiones (IE20261201ABC123 → IE-20261201-ABC123)
-  const conGuiones = (x) => { const m = String(x || "").match(/^IE-?(\d{8})-?([0-9A-F]{6})$/i); return m ? `IE-${m[1]}-${m[2].toUpperCase()}` : x; };
-  const pedido = limpio(q.get("external_reference")) || conGuiones(limpio(q.get("orderId"))) || ultimo.pedido || "";
+  const pedido = limpio(q.get("external_reference")) || limpio(q.get("orderId")) || ultimo.pedido || "";
   const $ = (id) => document.getElementById(id);
   const pintar = (icono, titulo, texto) => { $("gracias-icono").textContent = icono; $("gracias-titulo").textContent = titulo; $("gracias-texto").textContent = texto; };
   const pesos = (n) => "$" + Math.round(n).toLocaleString("es-CO");
@@ -58,9 +56,7 @@
       if (!(d && d.ok) && ++fallos >= 5) break;
       await espera(intento < 10 ? 3000 : 6000);
     }
-    if (d && d.ok && d.simulado) {
-      pintar("🧪", `Prueba simulada: Sistecrédito respondió ${d.estado === "approved" ? "aprobado" : d.estado === "rejected" ? "rechazado" : d.estado}`, "Es una simulación: no hubo crédito ni cobro. El pedido quedó cancelado y te llegó el aviso por Telegram. La conexión con Sistecrédito funciona de punta a punta.");
-    } else if (d && d.ok && d.estado === "approved") {
+    if (d && d.ok && d.estado === "approved") {
       pintar("✅", "¡Compra aprobada con Sistecrédito!", `Sistecrédito aprobó tu compra por ${pesos(d.total)}. Despachamos el mismo día si compraste antes de las 4:00 p.m. (sábados antes de las 10:00 a.m.) y te escribimos por WhatsApp con la guía. Sistecrédito te envió a tu correo el plan de pagos de tus cuotas.`);
       document.body.classList.add("gracias--ok");
       mostrarResumen(d);
