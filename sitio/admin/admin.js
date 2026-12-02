@@ -108,6 +108,7 @@
     const conCosto = delMes.filter((p) => p.co != null);
     const ganancia = conCosto.reduce((s, p) => s + (Number(p.s) || 0) - (Number(p.co) || 0), 0);
     vista(`
+      <section class="tarjeta notif" id="notificaciones" hidden></section>
       ${seccionPendientes()}
       <div class="kpis">
         <a class="kpi ${porDespachar.length ? "kpi--alerta" : ""}" href="#pedidos=por_despachar"><strong>${porDespachar.length}</strong><span>Por despachar</span></a>
@@ -131,6 +132,82 @@
     `);
     $("#revisar-conexiones").onclick = revisarConexiones;
     activarPendientes();
+    pintarNotificaciones();
+  }
+
+  /* ---------- Notificaciones en este celular (Web Push) ---------- */
+  const deB64u = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
+  const esIOS = /iPhone|iPad|iPod/.test(navigator.userAgent);
+  const instalada = matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+  const pushPosible = "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+  const nombreDispositivo = () => (/iPhone/.test(navigator.userAgent) ? "iPhone" : /iPad/.test(navigator.userAgent) ? "iPad" : /Android/.test(navigator.userAgent) ? "celular Android" : /Windows|Macintosh|Linux/.test(navigator.userAgent) ? "computador" : "dispositivo");
+  const registroSW = pushPosible ? navigator.serviceWorker.register("/admin/sw.js", { scope: "/admin/" }).catch(() => null) : Promise.resolve(null);
+  if (pushPosible) navigator.serviceWorker.addEventListener("message", async (e) => {
+    // Al tocar una notificación con la app abierta: se actualiza y va al aviso
+    if (!e.data || e.data.tipo !== "abrir") return;
+    try { await cargar(); } catch (x) {}
+    const destino = new URL(e.data.url, location.origin);
+    if (location.hash !== destino.hash) location.hash = destino.hash; else pintar();
+  });
+
+  async function suscripcionActual() {
+    const reg = await registroSW;
+    return reg ? reg.pushManager.getSubscription() : null;
+  }
+  async function pintarNotificaciones() {
+    const caja = $("#notificaciones");
+    if (!caja) return;
+    const mostrar = (html) => { caja.innerHTML = html; caja.hidden = false; };
+    if (!pushPosible) {
+      if (esIOS && !instalada) return mostrar(`<p>🔔 <b>Para recibir notificaciones en iPhone</b>, abre esta app desde la pantalla de inicio: en Safari toca <b>Compartir</b> → <b>Agregar a inicio</b>, ábrela desde ese ícono y vuelve aquí.</p>`);
+      return mostrar(`<p>🔔 Este navegador no permite notificaciones. En Android usa Chrome; en iPhone, agrega la app a la pantalla de inicio.</p>`);
+    }
+    if (Notification.permission === "denied") return mostrar(`<p>🔕 <b>Bloqueaste las notificaciones</b> para esta app. Actívalas en los ajustes del navegador (permisos del sitio ingenieroespuelistico.com → Notificaciones) y recarga.</p>`);
+    let sub = null, activa = false;
+    try {
+      sub = await suscripcionActual();
+      if (sub) activa = (await api(`push?endpoint=${encodeURIComponent(sub.endpoint)}`)).esteActivo;
+    } catch (e) { /* sin conexión: se muestra el botón */ }
+    if (activa && Notification.permission === "granted") {
+      mostrar(`<div class="notif__fila"><span>🔔 <b>Notificaciones activas</b> en este ${esc(nombreDispositivo())}</span>
+        <button class="btn btn--borde" id="notif-probar">Enviar prueba</button><button class="btn btn--borde" id="notif-quitar">Desactivar</button></div>`);
+      $("#notif-probar").onclick = probarNotificacion;
+      $("#notif-quitar").onclick = desactivarNotificaciones;
+    } else {
+      mostrar(`<p>🔔 <b>Activa las notificaciones</b> para enterarte al instante cuando ${esc(asistente)} te pase un chat, entre un pago, una llamada o un carrito sin pagar.</p>
+        <button class="btn btn--azul btn--ancho" id="notif-activar">Activar notificaciones en este ${esc(nombreDispositivo())}</button>`);
+      $("#notif-activar").onclick = activarNotificaciones;
+    }
+  }
+  async function activarNotificaciones() {
+    const boton = $("#notif-activar"); if (boton) boton.disabled = true;
+    try {
+      const permiso = await Notification.requestPermission();
+      if (permiso !== "granted") { aviso("No diste permiso para las notificaciones"); return pintarNotificaciones(); }
+      const reg = await registroSW;
+      if (!reg) throw new Error("No se pudo preparar el celular para notificaciones");
+      await navigator.serviceWorker.ready;
+      const { publica } = await api("push");
+      let sub = await reg.pushManager.getSubscription();
+      // Si la suscripción vieja es de otra clave, se cambia
+      if (sub && sub.options && sub.options.applicationServerKey && btoa(String.fromCharCode(...new Uint8Array(sub.options.applicationServerKey))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "") !== publica) { await sub.unsubscribe(); sub = null; }
+      if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: deB64u(publica) });
+      await enviar("push", { accion: "suscribir", sub: sub.toJSON(), dispositivo: nombreDispositivo() });
+      await enviar("push", { accion: "probar" }).catch(() => {});
+      aviso("Notificaciones activas: te llegó una de prueba");
+    } catch (e) { aviso(e.message || "No se pudieron activar"); }
+    pintarNotificaciones();
+  }
+  async function probarNotificacion() {
+    try { await enviar("push", { accion: "probar" }); aviso("Enviada: debe aparecer en unos segundos"); } catch (e) { aviso(e.message); }
+  }
+  async function desactivarNotificaciones() {
+    try {
+      const sub = await suscripcionActual();
+      if (sub) { await enviar("push", { accion: "quitar", endpoint: sub.endpoint }); await sub.unsubscribe(); }
+      aviso("Notificaciones desactivadas en este dispositivo");
+    } catch (e) { aviso(e.message); }
+    pintarNotificaciones();
   }
 
   /* ---------- Pendientes (bandeja central) ---------- */

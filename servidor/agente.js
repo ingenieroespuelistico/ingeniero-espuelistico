@@ -747,6 +747,17 @@ function datosTienda(env) {
   l.push(`NO se envía a: ${Object.values(N.paisesSinEnvio || {}).join(", ")}.`);
   l.push(`Nequi del negocio: ${env.PAGO_NEQUI ? String(env.PAGO_NEQUI).slice(0, 200) : "(no configurado: si piden Nequi, pásale el chat a Alexander)"}`);
   const stc = T.SISTECREDITO || {};
+  // Productos y combos que solo se venden por WhatsApp (precios.js → VENTA_WHATSAPP)
+  const vw = T.VENTA_WHATSAPP || {}, hoyCO = new Date(Date.now() - 5 * 3600e3).toISOString().slice(0, 10);
+  if ((vw.productos || []).length) {
+    l.push("PRODUCTOS SOLO POR WHATSAPP (no están en la tienda en línea; se cotizan con estos precios exactos, sin cotizar_productos):");
+    for (const p of vw.productos) l.push(`- ${p.nombre}${p.detalle ? ` (${p.detalle})` : ""}: ${(p.precios || []).map((x) => `${x.cantidad} por ${pesos(x.precio)}`).join("; ")}.${p.pago ? ` Pago: ${p.pago}.` : ""}`);
+  }
+  const combos = (vw.combos || []).filter((c) => !c.hasta || c.hasta >= hoyCO);
+  if (combos.length) {
+    l.push("COMBOS (precio fijo, solo por WhatsApp):");
+    for (const c of combos) l.push(`- ${c.nombre}: ${pesos(c.precio)}. Incluye: ${(c.incluye || []).join("; ")}.${c.hasta ? ` Válido hasta el ${c.hasta}.` : ""}`);
+  }
   if (stc.activo) l.push(`Compra a cuotas con Sistecrédito: solo en la tienda en línea (${N.sitio}), en Colombia${Number(stc.minimo) > 0 ? `, para compras desde ${pesos(stc.minimo)} con envío` : ""}. El cliente elige "Sistecrédito" al pagar, pone su cédula y confirma con un código que le llega al celular. Por WhatsApp no se puede pagar con Sistecrédito.`);
   l.push(`Horario de llamadas con Alexander: ${horarioLlamadas()}.`);
   l.push(`Fotos que puedes enviar (ids para el campo fotos): ${T.PRODUCTOS.map((p) => p.id).join(", ")}.`);

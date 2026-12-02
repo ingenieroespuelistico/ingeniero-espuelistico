@@ -103,6 +103,30 @@ const ENVIO_NACIONAL = {
   ],
 };
 
+/* ---------- PRODUCTOS Y COMBOS QUE SOLO SE VENDEN POR WHATSAPP ----------
+   Talía (la asistente de WhatsApp) los cotiza con estos precios exactos. No aparecen en la tienda en línea.
+   - productos: precios por cantidad. Si el cliente pide más información, Talía le pasa el chat a Alexander.
+   - combos: precio fijo y lo que incluye. "hasta" = último día de la oferta (AAAA-MM-DD) o "" si no tiene fecha.
+   Para quitar algo, bórralo de la lista. */
+const VENTA_WHATSAPP = {
+  productos: [
+    {
+      nombre: "Placas inteligentes NFC",
+      detalle: "Placas con chip NFC; la app es totalmente gratis",
+      precios: [{ cantidad: 50, precio: 210000 }, { cantidad: 100, precio: 399000 }],
+      pago: "Contraentrega: el cliente solo paga el envío por adelantado y las placas al recibir",
+    },
+  ],
+  combos: [
+    {
+      nombre: "Combo navideño",
+      precio: 360000,
+      incluye: ["80 pares de espuelas en caja", "1 cera delgada", "2 docenas de patapioja sintética: 1 negra y 1 amarilla"],
+      hasta: "",
+    },
+  ],
+};
+
 /* ---------- TASAS DE CAMBIO DE RESPALDO ---------- */
 // La página consulta la tasa del día automáticamente. Estas solo se usan si esa consulta falla
 // (sin internet, o el servicio caído). Unidades de cada moneda por 1 dólar. No hace falta tocarlas
