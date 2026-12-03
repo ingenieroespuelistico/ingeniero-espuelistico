@@ -98,6 +98,11 @@ export function niegaProducto(t) {
 }
 const dijoNoSe = (t) => /como no tengo esta informaci[oó]n/i.test(String(t || ""));
 
+// ---- Calificación del cliente (lead): la manda Talía al agendar la llamada o al pasar el chat ----
+const TEMPERATURAS = { caliente: "🔥 Caliente", tibio: "🌤 Tibio", frio: "❄️ Frío" };
+export const etiquetaLead = (t) => TEMPERATURAS[String(t || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")] || "";
+const temperaturaValida = (t) => (etiquetaLead(t) ? String(t).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "") : "");
+
 // ---- Largo: los clientes casi no leen ----
 const MAX_LINEAS = 8, MAX_CARACTERES = 650;
 const lineasDe = (t) => String(t || "").split("\n").filter((x) => x.trim()).length;
@@ -274,7 +279,7 @@ export class ConversacionWA {
     if (accion === "buscar") return J({ ok: true, entrada: digitos(d.tel) ? (await s.get("dir:" + digitos(d.tel))) || null : null });
     const bandeja = (await s.get("bandeja")) || [], ahora = Date.now();
     if (accion === "agregar") {
-      const it = { tipo: txt(d.tipo, 30), cid: txt(d.cid, 80), tel: digitos(d.tel).slice(0, 15), nombre: txt(d.nombre, 80), motivo: txt(d.motivo, 200), resumen: txt(d.resumen, 300),
+      const it = { tipo: txt(d.tipo, 30), cid: txt(d.cid, 80), tel: digitos(d.tel).slice(0, 15), nombre: txt(d.nombre, 80), motivo: txt(d.motivo, 200), resumen: txt(d.resumen, 300), temperatura: txt(d.temperatura, 10),
         ...(d.eventoId ? { eventoId: txt(d.eventoId, 120), inicio: txt(d.inicio, 40), cuando: txt(d.cuando, 80) } : {}) };
       // Una llamada por cita; los demás, uno abierto por chat y tipo (se actualiza en vez de repetirse)
       const igual = bandeja.find((x) => x.abierto && (it.eventoId ? x.eventoId === it.eventoId : x.tipo === it.tipo && ((it.cid && x.cid === it.cid) || (it.tel && x.tel === it.tel))));
@@ -512,8 +517,9 @@ Responde al último turno del cliente. Usa las herramientas para cualquier preci
   // Ceder / avisar
   if (decision.ceder) {
     await s.put("humanoHasta", Date.now() + HUMANO_HORAS * 3600e3);
-    await avisarTelegram(env, ev, "🤝 <b>Te paso un cliente de WhatsApp</b>", decision.motivo_cesion, decision.resumen, texto);
-    await central(env, "agregar", { tipo: "cedido", cid, tel, nombre, motivo: decision.motivo_cesion, resumen: decision.resumen });
+    const etiqueta = etiquetaLead(decision.temperatura);
+    await avisarTelegram(env, ev, `🤝 <b>Te paso un cliente de WhatsApp</b>${etiqueta ? ` · ${etiqueta}` : ""}`, decision.motivo_cesion, decision.resumen, texto);
+    await central(env, "agregar", { tipo: "cedido", cid, tel, nombre, motivo: decision.motivo_cesion, resumen: decision.resumen, temperatura: temperaturaValida(decision.temperatura) });
   } else if (decision.avisar) {
     await avisarTelegram(env, ev, "👀 <b>Pendiente de este cliente</b> (el agente sigue atendiendo)", decision.motivo_aviso, decision.resumen, texto);
     await central(env, "agregar", { tipo: "aviso", cid, tel, nombre, motivo: decision.motivo_aviso, resumen: decision.resumen });
@@ -802,8 +808,11 @@ const HERRAMIENTAS = [
       franja: { type: "string", enum: ["manana", "tarde"], description: "Solo si el cliente pidió en la mañana o en la tarde" },
       desde: { type: "string", description: "Fecha AAAA-MM-DD desde la que se busca, solo si el cliente pidió un día" } } } },
   { name: "agendar_llamada", description: "Agenda la llamada con Alexander y le avisa. Con la agenda activa manda dia y minutos de un horario de horarios_llamada; si la agenda no está activa, manda preferencia. Si el cliente YA tiene una llamada agendada (aparece en CLIENTE), esta misma herramienta la CAMBIA de horario: se mueve la misma cita, no se crea otra.",
-    input_schema: { type: "object", required: ["nombre"], properties: {
+    input_schema: { type: "object", required: ["nombre", "interes", "temperatura"], properties: {
       nombre: { type: "string", description: "Nombre del cliente" },
+      interes: { type: "string", description: "Qué busca el cliente: producto y cantidad aproximada (ej. \"negra reforzada en 40, unos 50 pares\"); \"por definir\" si no lo dijo" },
+      ciudad: { type: "string", description: "Municipio y departamento, o país, si lo sabes" },
+      temperatura: { type: "string", enum: ["caliente", "tibio", "frio"], description: "caliente = quiere comprar pronto o ya definió producto/cantidad; tibio = interesado, aún no define; frio = solo preguntó un precio" },
       dia: { type: "string", description: "AAAA-MM-DD, tal como lo dio horarios_llamada" },
       minutos: { type: "integer", description: "Minutos desde la medianoche, tal como los dio horarios_llamada" },
       preferencia: { type: "string", description: "Solo si la agenda no está activa: día y hora que pidió el cliente" },
@@ -817,7 +826,8 @@ const HERRAMIENTAS = [
       reenviar_fotos: { type: "boolean", description: "true solo si el cliente pide ver otra vez fotos que ya se le enviaron" },
       ceder: { type: "boolean" }, motivo_cesion: { type: "string" },
       avisar: { type: "boolean" }, motivo_aviso: { type: "string" },
-      resumen: { type: "string", description: "Una línea para Alexander: qué quiere el cliente y en qué va" } } } },
+      resumen: { type: "string", description: "Una línea para Alexander: qué quiere el cliente (producto, cantidad aproximada, ciudad) y en qué va" },
+      temperatura: { type: "string", enum: ["caliente", "tibio", "frio"], description: "Al ceder o agendar: qué tan listo está el cliente para comprar" } } } },
 ];
 
 async function llamarModelo(env, sistema, mensajes, eleccion) {
@@ -1108,12 +1118,15 @@ async function llamada(nombre, inp, env, ctx, reg) {
   if (!cliente) return { ok: false, error: "Falta el nombre del cliente: pregúntaselo." };
   if (tel.length < 8) { reg("sin número del cliente"); return { ok: false, error: "No tengo el número del cliente para la llamada: ofrécele pasarle el chat a Alexander." }; }
   const celular = "+" + tel, tema = String(inp.tema || "").trim().slice(0, 200), N = nombreAgente(env);
+  const temperatura = temperaturaValida(inp.temperatura), etiqueta = etiquetaLead(temperatura);
+  const interes = String(inp.interes || "").trim().slice(0, 160), ciudad = String(inp.ciudad || "").trim().slice(0, 80);
+  const nota = [ciudad ? `Ciudad: ${ciudad}` : "", tema].filter(Boolean).join(" · ");
   const minutos = Number(inp.minutos);
   if (/^\d{4}-\d{2}-\d{2}$/.test(String(inp.dia || "")) && Number.isInteger(minutos) && H.reservarLlamada) {
     const mover = Boolean(actual && actual.id);
     const r = await agendaEnOrden(env, mover ? "mover" : "reservar", mover
       ? { eventoId: actual.id, nombre: cliente, pais: ctx.paisNombre || "", celular, dia: String(inp.dia), hora: minutos, cuandoAntes: actual.cuando, origen: `WhatsApp (${N})` }
-      : { nombre: cliente, pais: ctx.paisNombre || "", celular, dia: String(inp.dia), hora: minutos, productos: [], nota: tema, origen: `WhatsApp (agendada por ${N})`, cid: ctx.cid })
+      : { nombre: cliente, pais: ctx.paisNombre || "", celular, dia: String(inp.dia), hora: minutos, productos: interes ? [interes] : [], nota, etiqueta, temperatura, origen: `WhatsApp (agendada por ${N})`, cid: ctx.cid })
       .catch((e) => ({ ok: false, estado: 502, error: String((e && e.message) || e).slice(0, 120) }));
     if (r.ok) {
       ctx.llamada = r.cuando; ctx.llamadaEvento = { id: r.eventoId || (actual && actual.id) || "", inicio: r.inicio, cuando: r.cuando };
@@ -1133,16 +1146,17 @@ async function llamada(nombre, inp, env, ctx, reg) {
   const pref = String(inp.preferencia || "").trim().slice(0, 120) || (inp.dia && Number.isInteger(minutos) ? `${inp.dia} a las ${hora12(`${Math.floor(minutos / 60)}:${minutos % 60}`)}` : "");
   if (!pref) return { ok: false, error: "Pregúntale qué día y a qué hora le queda bien la llamada." };
   const enviado = H.telegram && await H.telegram(env, [
-    "📞 <b>SOLICITUD DE LLAMADA</b> (WhatsApp)",
+    `📞 <b>SOLICITUD DE LLAMADA</b> (WhatsApp)${etiqueta ? ` · ${etiqueta}` : ""}`,
     `<b>${esc(cliente)}</b>${ctx.paisNombre ? " · " + esc(ctx.paisNombre) : ""}`,
     `📱 ${esc(celular)} · <a href="https://wa.me/${tel}">WhatsApp</a>`,
     `🗓 Prefiere: ${esc(pref)}`,
-    tema ? `Tema: ${esc(tema)}` : null,
+    interes ? `Busca: ${esc(interes)}` : null,
+    nota ? `Comentario: ${esc(nota)}` : null,
     "La agenda en línea no está activa: llámalo o confírmale la hora por WhatsApp.",
   ].filter(Boolean).join("\n")).catch(() => false);
   if (!enviado) { reg("FALLA no se pudo avisar por Telegram"); return { ok: false, error: "No pude agendar ahora: ofrécele pasarle el chat a Alexander." }; }
   ctx.llamada = "pendiente de confirmar: " + pref; reg(`solicitud enviada (${pref})`);
-  await central(env, "agregar", { tipo: "solicitud_llamada", cid: ctx.cid, tel, nombre: cliente, motivo: pref, resumen: tema });
+  await central(env, "agregar", { tipo: "solicitud_llamada", cid: ctx.cid, tel, nombre: cliente, motivo: pref, resumen: [interes, nota].filter(Boolean).join(" · "), temperatura });
   return { ok: true, confirmada: false, nota: "Dile que ya le pasaste la solicitud a Alexander y que él lo llama en ese horario o le confirma la hora por aquí." };
 }
 

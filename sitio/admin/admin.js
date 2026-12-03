@@ -222,6 +222,8 @@
     const ll = (x) => x.tipo === "llamada";
     if (ll(a) !== ll(b)) return ll(a) ? 1 : -1;            // primero los chats y avisos, después las llamadas
     if (ll(a)) return Date.parse(a.inicio) - Date.parse(b.inicio); // llamadas: la más próxima primero
+    const calor = (x) => ({ caliente: 0, tibio: 1 }[x.temperatura] ?? 2);   // chats: primero los clientes calientes
+    if (calor(a) !== calor(b)) return calor(a) - calor(b);
     return Date.parse(b.fecha) - Date.parse(a.fecha);
   }
   function seccionPendientes() {
@@ -231,7 +233,7 @@
       const titulo = (TIPOS_PENDIENTE[x.tipo] || ((y) => y.nombre || "Pendiente"))(x);
       const cuando = x.tipo === "llamada" ? `${esc(x.cuando || fechaHora(x.inicio))} (hora de Colombia)` : fechaHora(x.fecha);
       return `<div class="pendiente pendiente--${esc(x.tipo)}">
-        <span class="pendiente__titulo">${esc(titulo)}</span>
+        <span class="pendiente__titulo">${esc(titulo)}${x.temperatura ? ` <span class="lead lead--${esc(x.temperatura)}">${{ caliente: "🔥 Caliente", tibio: "🌤 Tibio", frio: "❄️ Frío" }[x.temperatura] || ""}</span>` : ""}</span>
         <p class="pendiente__dato">${cuando}${x.motivo ? " · " + esc(x.motivo) : ""}</p>
         ${x.resumen ? `<p class="pendiente__dato">${esc(x.resumen)}</p>` : ""}
         <div class="pendiente__botones">
