@@ -1257,6 +1257,62 @@ await prueba("Notificaciones: se activan en la app de pedidos y cada aviso llega
   assert.equal((await app(env, "push")).dispositivos, 0);
 });
 
+await prueba("Talía lleva al cliente interesado a una llamada con Alexander y le entrega el cliente calificado", async () => {
+  const env = nuevoEnv({ ADMIN_CLAVE: "clave-app" });
+  historial = yaConversando("cuanto vale la espuela negra?");
+  guion = [responder({ mensaje: "La negra reforzada le queda en *$4.000* el par. Esa es la información general; si de verdad le interesa, Alexander le da la asesoría personal por teléfono. ¿Le agendo una llamada?" })];
+  await clienteEscribe(env);
+  const sistema = alModelo()[0].system;
+  assert.match(sistema, /TU OBJETIVO: LLEVAR AL CLIENTE INTERESADO A UNA LLAMADA CON ALEXANDER/);
+  assert.match(sistema, /asesoría personal por teléfono/);
+  assert.match(sistema, /caliente[\s\S]*tibio[\s\S]*frio/);
+  const herr = alModelo()[0].tools;
+  const ag = herr.find((t) => t.name === "agendar_llamada");
+  assert.deepEqual(ag.input_schema.required, ["nombre", "interes", "temperatura"]);
+  assert.deepEqual(ag.input_schema.properties.temperatura.enum, ["caliente", "tibio", "frio"]);
+  assert.ok(herr.find((t) => t.name === "responder").input_schema.properties.temperatura);
+  assert.equal(telegrams().length, 0, "dar información no pasa el chat");
+
+  // Sin agenda en línea: la solicitud llega con la calificación, lo que busca y la ciudad
+  reiniciar();
+  const a = await ejecutar("agendar_llamada", { nombre: "Pedro", preferencia: "hoy a las 3", interes: "negra reforzada en 40, unos 200 pares", ciudad: "Ibagué, Tolima", temperatura: "caliente" }, env, { tel: TEL, cid: CID, paisNombre: "Colombia", registro: [] });
+  assert.equal(a.ok, true);
+  assert.match(telegrams()[0], /SOLICITUD DE LLAMADA<\/b> \(WhatsApp\) · 🔥 Caliente[\s\S]*Busca: negra reforzada en 40, unos 200 pares[\s\S]*Ciudad: Ibagué, Tolima/);
+  let it = (await app(env, "inicio")).bandeja.find((x) => x.tipo === "solicitud_llamada");
+  assert.equal(it.temperatura, "caliente"); assert.match(it.resumen, /200 pares · Ciudad: Ibagué/);
+
+  // Con Google Calendar: la calificación va en el título del evento, en el aviso y en Pendientes
+  const par = await crypto.subtle.generateKey({ name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" }, true, ["sign", "verify"]);
+  const pem = `-----BEGIN PRIVATE KEY-----\n${Buffer.from(await crypto.subtle.exportKey("pkcs8", par.privateKey)).toString("base64")}\n-----END PRIVATE KEY-----\n`;
+  const envC = nuevoEnv({ ADMIN_CLAVE: "clave-app", GOOGLE_CUENTA_SERVICIO: JSON.stringify({ client_email: "agenda@prueba.iam", private_key: pem }), GOOGLE_CALENDARIO: "cal@prueba" });
+  ocupadoGoogle = [];
+  const h = await ejecutar("horarios_llamada", {}, envC, { registro: [] });
+  const b = await ejecutar("agendar_llamada", { nombre: "Luis", dia: h.horarios[0].dia, minutos: h.horarios[0].minutos, interes: "combo navideño", ciudad: "Medellín", temperatura: "Tibio" }, envC, { tel: "573004445566", cid: "conv9", paisNombre: "Colombia", registro: [] });
+  assert.equal(b.confirmada, true);
+  const ev = JSON.parse(llamadas.filter((l) => l.url.startsWith("https://www.googleapis.com/calendar/v3/calendars/")).at(-1).cuerpo);
+  assert.match(ev.summary, /^📞🌤 Llamar a Luis/); assert.match(ev.description, /Cliente 🌤 Tibio[\s\S]*Productos de interés: combo navideño[\s\S]*Ciudad: Medellín/);
+  assert.match(telegrams().at(-1), /LLAMADA AGENDADA<\/b> · 🌤 Tibio[\s\S]*Productos: combo navideño/);
+  it = (await app(envC, "inicio")).bandeja.find((x) => x.tipo === "llamada");
+  assert.equal(it.temperatura, "tibio");
+});
+
+await prueba("ceder con calificación: Telegram y Pendientes muestran qué tan listo está el cliente (y una calificación inventada se ignora)", async () => {
+  const env = nuevoEnv({ ADMIN_CLAVE: "clave-app" });
+  historial = yaConversando("no tengo tiempo de llamada, que me escriba");
+  guion = [responder({ mensaje: "Listo, ya le paso el chat a Alexander para que le escriba por aquí.", ceder: true, motivo_cesion: "prefiere que le escriban", resumen: "100 pares blanca enteriza, Cali", temperatura: "caliente" })];
+  await clienteEscribe(env);
+  assert.match(telegrams()[0], /Te paso un cliente de WhatsApp<\/b> · 🔥 Caliente[\s\S]*prefiere que le escriban[\s\S]*100 pares blanca enteriza/);
+  const it = (await app(env, "inicio")).bandeja.find((x) => x.tipo === "cedido");
+  assert.equal(it.temperatura, "caliente");
+  reiniciar();
+  const env2 = nuevoEnv({ ADMIN_CLAVE: "clave-app" });
+  historial = yaConversando("quiero hablar con alguien");
+  guion = [responder({ mensaje: "Listo, ya le paso el chat a Alexander.", ceder: true, motivo_cesion: "pide hablar con Alexander", resumen: "sin detalle", temperatura: "<b>urgente</b>" })];
+  await clienteEscribe(env2);
+  assert.match(telegrams()[0], /Te paso un cliente de WhatsApp<\/b>\n/);
+  assert.equal((await app(env2, "inicio")).bandeja.find((x) => x.tipo === "cedido").temperatura, "");
+});
+
 await prueba("país por número", async () => {
   assert.equal(paisPorNumero("+593 99 123 4567").iso, "EC"); assert.equal(paisPorNumero("+58 412 1234567").iso, "VE");
   assert.equal(paisPorNumero("+1 787 555 0000").iso, "PR"); assert.equal(paisPorNumero("+1 305 555 0000").iso, "");

@@ -29,7 +29,7 @@ import { atenderWhatsApp, diagnosticoWhatsApp, conectarAgente, modoAgente, Conve
 import { notificar, desdeTelegram } from "./notificaciones.js";
 import { sistecreditoListo, ambienteSTC, esPrueba, iniciarPago, consultarTransaccion, estadoDe, estadoTienda, idValido, probarSistecredito, simulacion, pedidoDeFactura, noExiste } from "./sistecredito.js";
 
-const VERSION = "2026-12-02.1";
+const VERSION = "2026-12-03.1";
 const C = Tienda.Calculo;
 
 // Agente de WhatsApp: la "memoria" de cada chat (Durable Object) se exporta aquí y usa las mismas
@@ -972,7 +972,7 @@ async function horariosLlamada(env, { franja = "", desde = "", max = 6, fresco =
 }
 
 // Crea la cita en Google Calendar y avisa por Telegram. Devuelve { ok, estado, error, cuando, ocupado }
-async function reservarLlamada({ nombre, pais, celular, dia, hora, productos = [], nota = "", origen = "la página web", cid = "" }, env) {
+async function reservarLlamada({ nombre, pais, celular, dia, hora, productos = [], nota = "", origen = "la página web", cid = "", etiqueta = "", temperatura = "" }, env) {
   if (!cuentaServicio(env)) return { ok: false, estado: 503, inactiva: true, error: "La agenda en línea no está activa. Escríbenos por WhatsApp." };
   const v = validarHorario(dia, hora);
   if (v.error) return { ok: false, estado: 400, error: v.error };
@@ -992,13 +992,13 @@ async function reservarLlamada({ nombre, pais, celular, dia, hora, productos = [
   try {
     evento = await crearEvento(env, calendarioId(env, Tienda.NEGOCIO.correo), {
       inicio: new Date(inicio).toISOString(), fin: new Date(fin).toISOString(),
-      titulo: `📞 Llamar a ${nombre} (${pais || "?"})`,
-      descripcion: [`Celular: ${celular}`, `WhatsApp: ${wa}`, `País: ${pais}`, `Productos de interés: ${productos.join(", ") || "por definir"}`, nota ? `Comentario: ${nota}` : "", "", `Agendada desde ${origen}.`].filter((x) => x !== "").join("\n"),
+      titulo: `📞${etiqueta ? etiqueta.split(" ")[0] : ""} Llamar a ${nombre} (${pais || "?"})`,
+      descripcion: [etiqueta ? `Cliente ${etiqueta}` : "", `Celular: ${celular}`, `WhatsApp: ${wa}`, `País: ${pais}`, `Productos de interés: ${productos.join(", ") || "por definir"}`, nota ? `Comentario: ${nota}` : "", "", `Agendada desde ${origen}.`].filter((x) => x !== "").join("\n"),
     });
   } catch (e) { console.error("Google Calendar evento", e && e.message); return { ok: false, estado: 502, error: "No pudimos guardar la cita en este momento." }; }
   ocupadoGuardado = null;
   await telegram(env, [
-    "📞 <b>LLAMADA AGENDADA</b>",
+    `📞 <b>LLAMADA AGENDADA</b>${etiqueta ? ` · ${esc(etiqueta)}` : ""}`,
     `🗓 ${esc(cuando)} (hora de Colombia)`,
     `<b>${esc(nombre)}</b> · ${esc(pais)}`,
     `📱 ${esc(celular)} · <a href="${esc(wa)}">WhatsApp</a>`,
@@ -1006,7 +1006,7 @@ async function reservarLlamada({ nombre, pais, celular, dia, hora, productos = [
     nota ? `Comentario: ${esc(nota)}` : null,
     `Agendada desde ${esc(origen)}.`,
   ].filter((x) => x !== null).join("\n"));
-  await central(env, "agregar", { tipo: "llamada", cid, tel: celular, nombre, motivo: nota || productos.join(", "), eventoId: evento && evento.id, inicio: new Date(inicio).toISOString(), cuando });
+  await central(env, "agregar", { tipo: "llamada", cid, tel: celular, nombre, motivo: [productos.join(", "), nota].filter(Boolean).join(" · "), eventoId: evento && evento.id, inicio: new Date(inicio).toISOString(), cuando, temperatura });
   return { ok: true, inicio: new Date(inicio).toISOString(), cuando, eventoId: evento && evento.id };
 }
 

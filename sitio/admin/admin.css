@@ -150,3 +150,9 @@ a { color: var(--azul); }
 .notif__fila { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .notif__fila span { flex: 1 1 100%; }
 .notif__fila .btn { flex: 1 1 0; }
+
+/* Calificación del cliente en Pendientes */
+.lead { display: inline-block; margin-left: 6px; padding: 1px 8px; border-radius: 999px; font-size: .78rem; font-weight: 700; vertical-align: middle; }
+.lead--caliente { background: #FDE2E1; color: #A4161A; }
+.lead--tibio { background: #FFF1CC; color: #7A5500; }
+.lead--frio { background: #E3EEFB; color: #1D4E89; }
