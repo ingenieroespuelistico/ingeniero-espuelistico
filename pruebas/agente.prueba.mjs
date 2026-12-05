@@ -430,7 +430,7 @@ await prueba("Talía: se presenta como IA en el primer mensaje del chat (aunque 
   assert.match(alModelo()[0].system, /Te llamas Talía y eres la asistente virtual de Alexander \(una inteligencia artificial\)/);
   assert.match(alModelo()[0].messages[0].content, /Primera respuesta tuya en este chat: sí/);
   // Si el modelo olvida presentarse, el saludo (según la hora) y la presentación quedan en la primera línea
-  assert.equal(envios()[0].message, `${saludoSegunHora(Date.now())} mi amigo, le habla *Talía* 👩‍💼, la asistente virtual de Alexander (IA).\nLe manejamos 4 espuelas.`);
+  assert.equal(envios()[0].message, `${saludoSegunHora(Date.now())} mi amigo, le habla *Talía* 👩‍💼, la asistente virtual de Alexander (IA).\n\nLe manejamos 4 espuelas.`);
   assert.ok(!/🤖|con inteligencia artificial/.test(envios()[0].message));
   llamadas = [];
   historial.push({ id: "t2", direction: "outgoing", message: envios.length ? "Le habla Talía..." : "", sentVia: "api", sentAt: new Date(Date.now() - 30000).toISOString() },
@@ -1311,6 +1311,28 @@ await prueba("ceder con calificación: Telegram y Pendientes muestran qué tan l
   await clienteEscribe(env2);
   assert.match(telegrams()[0], /Te paso un cliente de WhatsApp<\/b>\n/);
   assert.equal((await app(env2, "inicio")).bandeja.find((x) => x.tipo === "cedido").temperatura, "");
+});
+
+await prueba("Talía entiende antes de responder: pregunta si \"plásticas\" son espuelas o patapioja, y escribe en bloques limpios", async () => {
+  const env = nuevoEnv({ SALUD_CLAVE: "c9" });
+  historial = yaConversando("que tal las plasticas?");
+  guion = [responder({ entendi: "pregunta por \"plásticas\": puede ser espuela o patapioja, hay que preguntar", mensaje: "¿Se refiere a las *espuelas* plásticas o a la *patapioja* sintética?" })];
+  await clienteEscribe(env);
+  const { system, tools } = alModelo()[0];
+  assert.match(system, /ENTIENDE ANTES DE RESPONDER/);
+  assert.match(system, /"plásticas", "de plástico", "sintéticas", "acrílicas": pueden ser las espuelas[\s\S]*patapioja sintética/);
+  assert.match(system, /"las amarillas": espuela acrílica amarilla, patapioja amarilla o cera amarilla/);
+  assert.match(system, /separa esos bloques con UNA línea en blanco/);
+  assert.ok(!/Patapioja sintética \(plástica\)/.test(system), "la patapioja ya no se asocia sola con \"plástica\"");
+  assert.match(system, /Le manejamos 4 espuelas \(precio por par\):\n\n- \*Acrílica amarilla\*/, "el ejemplo trae la línea en blanco");
+  const resp = tools.find((t) => t.name === "responder").input_schema;
+  assert.equal(Object.keys(resp.properties)[0], "entendi", "primero entiende, después escribe");
+  assert.ok(resp.required.includes("entendi"));
+  assert.equal(envios().length, 1); assert.match(envios()[0].message, /espuelas\* plásticas o a la \*patapioja/);
+  const r = await (await worker.default.fetch(new Request("https://ingenieroespuelistico.com/api/whatsapp/diagnostico?clave=c9"), env, ctx)).json();
+  assert.match(r.ultimasDecisiones.find((e) => e.herramientas).herramientas[0], /^entendió: pregunta por "plásticas"/);
+  // Las líneas en blanco no cuentan para el límite de largo
+  assert.equal(mensajeLargo("Le manejamos 4 espuelas:\n\n- a\n- b\n- c\n- d\n\nEsa es la información general.\n¿Le agendo una llamada?"), false);
 });
 
 await prueba("país por número", async () => {

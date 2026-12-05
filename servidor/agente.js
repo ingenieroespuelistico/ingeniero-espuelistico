@@ -480,6 +480,7 @@ Responde al último turno del cliente. Usa las herramientas para cualquier preci
   const llamadaActual = perfilAntes.llamadaEvento && Date.parse(perfilAntes.llamadaEvento.inicio) > Date.now() - 15 * 60000 ? perfilAntes.llamadaEvento : null;
   const ctxH = { pais: pais.iso, paisNombre: pais.nombre, tel, cid, nombreWA: nombre, registro: herramientas, llamadaActual };
   const decision = await pensar(env, sistema, pedido, ctxH);
+  if (decision.entendi) herramientas.unshift("entendió: " + String(decision.entendi).replace(/\s+/g, " ").slice(0, 200));
 
   // Enviar
   let texto = String(decision.mensaje || "").trim().slice(0, 1500);
@@ -495,7 +496,7 @@ Responde al último turno del cliente. Usa las herramientas para cualquier preci
   const avisaIA = (t) => /\(IA\)|\bIA\b|inteligencia artificial/i.test(t);
   if (primera && texto && !texto.toLowerCase().includes(N.toLowerCase())) {
     const resto = quitarSaludo(texto, true);
-    texto = `${saludo} mi amigo, le habla *${N}* 👩‍💼, la asistente virtual de Alexander (IA).\n${resto || "¿En qué le puedo ayudar?"}`;
+    texto = `${saludo} mi amigo, le habla *${N}* 👩‍💼, la asistente virtual de Alexander (IA).\n\n${resto || "¿En qué le puedo ayudar?"}`;
   }
   else if (primera && texto && !avisaIA(texto)) { const i = texto.toLowerCase().indexOf(N.toLowerCase()); texto = texto.slice(0, i + N.length) + " (IA)" + texto.slice(i + N.length); }
   // Fotos: no se repiten las ya enviadas en este chat, salvo que el cliente las pida de nuevo (reenviar_fotos)
@@ -820,8 +821,9 @@ const HERRAMIENTAS = [
   { name: "cancelar_llamada", description: "Cancela la llamada que el cliente ya tiene agendada (se borra del calendario y se le avisa a Alexander). Úsala solo si el cliente dice que ya no quiere la llamada.",
     input_schema: { type: "object", properties: { motivo: { type: "string", description: "Una línea, si el cliente dijo por qué" } } } },
   { name: "responder", description: "Respuesta final para el cliente. Llámala siempre al terminar.",
-    input_schema: { type: "object", required: ["mensaje", "ceder", "avisar", "resumen"], properties: {
-      mensaje: { type: "string", description: "Un solo mensaje de WhatsApp, corto: solo lo que preguntó el cliente, máximo 4 líneas (hasta 7 si es una lista de productos o precios, con \"- \"). Saluda solo si CLIENTE lo indica" },
+    input_schema: { type: "object", required: ["entendi", "mensaje", "ceder", "avisar", "resumen"], properties: {
+      entendi: { type: "string", description: "PRIMERO esto (el cliente no lo ve): en una línea, qué pide el cliente en este turno (producto, medida, cantidad, pregunta) y si alguna palabra sirve para varios productos y hay que preguntar cuál" },
+      mensaje: { type: "string", description: "Un solo mensaje de WhatsApp, corto y limpio: solo lo que preguntó el cliente, máximo 4 líneas (hasta 7 si es una lista de productos o precios, con \"- \"), con una línea en blanco entre la respuesta, la lista y la línea final. Saluda solo si CLIENTE lo indica" },
       fotos: { type: "array", items: { type: "string" }, description: "ids de productos cuya foto enviar después del mensaje (máximo 4). No incluyas las ya enviadas en este chat" },
       reenviar_fotos: { type: "boolean", description: "true solo si el cliente pide ver otra vez fotos que ya se le enviaron" },
       ceder: { type: "boolean" }, motivo_cesion: { type: "string" },
