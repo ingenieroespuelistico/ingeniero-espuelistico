@@ -29,7 +29,7 @@ import { atenderWhatsApp, diagnosticoWhatsApp, conectarAgente, modoAgente, Conve
 import { notificar, desdeTelegram } from "./notificaciones.js";
 import { sistecreditoListo, ambienteSTC, esPrueba, iniciarPago, consultarTransaccion, estadoDe, estadoTienda, idValido, probarSistecredito, simulacion, pedidoDeFactura, noExiste } from "./sistecredito.js";
 
-const VERSION = "2026-12-03.1";
+const VERSION = "2026-12-05.1";
 const C = Tienda.Calculo;
 
 // Agente de WhatsApp: la "memoria" de cada chat (Durable Object) se exporta aquí y usa las mismas
