@@ -162,7 +162,7 @@ export function paginasSEO(T, h) {
     </ul>
   </section>`,
       preguntas: [
-        { pregunta: "¿Cuál es el pedido mínimo para precio por mayor?", respuesta: `El precio mayorista empieza en ${niveles[1].desde} pares de espuela en total; el de distribuidor, en ${niveles[2].desde}; y el de gran distribuidor, en ${miles(niveles[3].desde)}. Puedes comprar desde 1 par al precio de detal.` },
+        { pregunta: "¿Cuál es el pedido mínimo para precio por mayor?", respuesta: `El precio mayorista empieza en ${niveles[1].desde} pares de espuela en total; el de distribuidor, en ${niveles[2].desde}; y el de gran distribuidor, en ${miles(niveles[3].desde)}. El pedido mínimo es de ${T.MINIMO_PARES.espuela} pares de espuela (puedes mezclar referencias y medidas), al precio minorista.` },
         { pregunta: "¿Puedo mezclar referencias y medidas para llegar al precio por mayor?", respuesta: "Sí. Se suman todos los pares de espuela del pedido, sin importar la referencia, la medida ni la presentación." },
         { pregunta: "¿Cuánto tarda un pedido grande?", respuesta: comunes.despacho },
         { pregunta: "¿Entregan factura?", respuesta: "Somos persona natural no responsable de IVA y no estamos obligados a facturar. Te damos el resumen del pedido y el comprobante de pago; si eres comerciante, puedes soportar la compra con el documento soporte de adquisiciones a no obligados a facturar." },
