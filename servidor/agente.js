@@ -55,6 +55,14 @@ const tiempoDe = (m) => Date.parse((m && (m.sentAt || m.createdAt)) || "") || 0;
 const fuenteDe = (m) => (m && (m.source || (m.metadata || {}).source)) || "";
 const pesos = (n) => "$" + Math.round(Number(n) || 0).toLocaleString("es-CO");
 const horaCO = (ms) => new Date(ms - 5 * 3600e3).toISOString().slice(0, 16).replace("T", " ");
+// Fecha con el día de la semana escrito: el modelo NO debe calcular qué día es (se equivocaba: decía "domingo" un martes)
+const DIAS_SEMANA = ["domingo", "lunes", "martes", "miércoles", "jueves", "viernes", "sábado"];
+const MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
+export function fechaCO(ms) {
+  const d = new Date(ms - 5 * 3600e3), h = d.getUTCHours(), m = d.getUTCMinutes();
+  return `${DIAS_SEMANA[d.getUTCDay()]} ${d.getUTCDate()} de ${MESES[d.getUTCMonth()]} de ${d.getUTCFullYear()}, ${((h + 11) % 12) + 1}:${String(m).padStart(2, "0")} ${h < 12 ? "a. m." : "p. m."}`;
+}
+const diaCO = (ms) => { const d = new Date(ms - 5 * 3600e3); return `${DIAS_SEMANA[d.getUTCDay()]} ${d.getUTCDate()} de ${MESES[d.getUTCMonth()]}`; };
 // Mensajes automáticos o vacíos (bienvenida, ausencia, no soportados) no cuentan como "Alexander escribió"
 const esAutomatico = (m) => !textoDe(m) && !(m.attachments || []).length || /^\[unsupported message\]$/i.test(textoDe(m));
 
@@ -461,7 +469,8 @@ async function atender(ev, env, s) {
 
 DATOS DE LA TIENDA (hoy)
 ${datosTienda(env)}
-Hora actual en Colombia: ${horaCO(ahora)} (${enHorario(ahora) ? "dentro" : "FUERA"} del horario de atención).`;
+Hoy es ${fechaCO(ahora)} (hora de Colombia), ${enHorario(ahora) ? "dentro" : "FUERA"} del horario de atención. Mañana es ${diaCO(ahora + 86400e3)}.
+Para decir qué día es hoy, mañana o un día de la semana, usa SOLO esta fecha: nunca calcules tú el día de la semana.`;
   const pedido = `CLIENTE
 - Nombre en WhatsApp: ${nombre || "(desconocido)"}
 - País por el número: ${pais.nombre}

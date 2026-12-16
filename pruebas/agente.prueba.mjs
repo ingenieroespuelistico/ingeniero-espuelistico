@@ -6,7 +6,7 @@ import { createHmac } from "node:crypto";
 globalThis.caches = { default: { match: async () => undefined, put: async () => {} } };
 const worker = await import("../servidor/index.js");
 const { ConversacionWA } = worker;
-const { ejecutar, paisPorNumero, agendaEnOrden, saludoSegunHora, quitarSaludo, niegaProducto, mensajeLargo, NO_SE } = await import("../servidor/agente.js");
+const { ejecutar, paisPorNumero, agendaEnOrden, saludoSegunHora, quitarSaludo, niegaProducto, mensajeLargo, NO_SE, fechaCO } = await import("../servidor/agente.js");
 
 /* ---------- simulaciones ---------- */
 let llamadas = [], guion = [], historial = [], nEnv = 0, enviaFalla = false, ocupadoGoogle = [];
@@ -1333,6 +1333,20 @@ await prueba("Talía entiende antes de responder: pregunta si \"plásticas\" son
   assert.match(r.ultimasDecisiones.find((e) => e.herramientas).herramientas[0], /^entendió: pregunta por "plásticas"/);
   // Las líneas en blanco no cuentan para el límite de largo
   assert.equal(mensajeLargo("Le manejamos 4 espuelas:\n\n- a\n- b\n- c\n- d\n\nEsa es la información general.\n¿Le agendo una llamada?"), false);
+});
+
+await prueba("Talía recibe el día de la semana escrito (no lo calcula: un martes no puede decir que es domingo)", async () => {
+  assert.equal(fechaCO(Date.parse("2026-12-16T02:47:00Z")), "martes 15 de diciembre de 2026, 9:47 p. m.");   // martes 9:47 p. m. en Colombia (ya es miércoles en UTC)
+  assert.equal(fechaCO(Date.parse("2026-12-15T04:30:00Z")), "lunes 14 de diciembre de 2026, 11:30 p. m.");
+  assert.equal(fechaCO(Date.parse("2026-12-13T17:05:00Z")), "domingo 13 de diciembre de 2026, 12:05 p. m.");
+  assert.equal(fechaCO(Date.parse("2027-01-01T05:10:00Z")), "viernes 1 de enero de 2027, 12:10 a. m.");
+  const env = nuevoEnv();
+  historial = yaConversando("que dia despachan?");
+  guion = [responder({ mensaje: "Despachamos de lunes a sábado." })];
+  await clienteEscribe(env);
+  const { system } = alModelo()[0];
+  assert.ok(system.includes(`Hoy es ${fechaCO(Date.now())} (hora de Colombia)`));
+  assert.match(system, /Mañana es (lunes|martes|miércoles|jueves|viernes|sábado|domingo) \d+ de [a-z]+\.\nPara decir qué día es hoy[\s\S]*nunca calcules tú el día de la semana/);
 });
 
 await prueba("país por número", async () => {
