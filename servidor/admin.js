@@ -2,6 +2,7 @@
 // Entrada con la clave ADMIN_CLAVE (secreto en Cloudflare). La sesión dura 30 días en ese celular.
 // Notas de voz: Workers AI (enlace "AI") pasa el audio a texto y lo convierte en acciones; nada se aplica sin confirmar.
 
+import { atenderCatalogoAdmin } from "./catalogo-vivo.js";
 import { ETAPAS, leerPedido, leerCliente, guardarPedido, registrarCliente, dinero } from "./pedidos.js";
 import { listarPQR, leerPQR, actualizarPQR, TIPOS_PQR, ESTADOS_PQR } from "./pqr.js";
 import { central, enviarDesdeApp, liberarChat, nombreAgente } from "./agente.js";
@@ -70,6 +71,8 @@ export async function atenderAdmin(request, url, env, h) {
     return h.json({ ok: true, etapas: ETAPAS, pedidos: await resumenes(env), hoy: ahoraISO(), pqrAbiertas: pqrs.filter((q) => q.e === "recibida" || q.e === "en_tramite").length,
       bandeja, asistente: nombreAgente(env) });
   }
+  // Existencias, estado de productos y contactos (catálogo en vivo, base D1)
+  if (ruta.startsWith("catalogo/")) return atenderCatalogoAdmin(request, ruta, env, h);
   if (get && ruta === "conexiones") return h.json({ ok: true, conexiones: await h.diagnostico(env) });
   // Notificaciones al celular (Web Push)
   if (get && ruta === "push") return h.json({ ok: true, publica: (await clavesVapid(env)).publica, ...(await estadoPush(env, String(url.searchParams.get("endpoint") || ""))) });

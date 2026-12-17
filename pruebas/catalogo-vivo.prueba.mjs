@@ -1,0 +1,140 @@
+// Pruebas del catálogo en vivo (existencias y CRM en D1), sin internet: D1 se simula con SQLite de Node.
+// Uso: node pruebas/catalogo-vivo.prueba.mjs   (desde la raíz del repo, después de generar el catálogo)
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { Tienda } from "../servidor/catalogo.generado.js";
+import { FOTOS } from "../servidor/fotos.generado.js";
+import * as CV from "../servidor/catalogo-vivo.js";
+
+// D1 simulado: prepare().bind().first()/all()/run() y batch()
+function d1() {
+  const db = new DatabaseSync(":memory:");
+  const stmt = (sql, args = []) => ({
+    sql, args,
+    bind: (...a) => stmt(sql, a),
+    async first() { return db.prepare(sql).get(...args) ?? null; },
+    async all() { return { results: /^\s*(SELECT|PRAGMA)/i.test(sql) ? db.prepare(sql).all(...args) : (db.prepare(sql).run(...args), []) }; },
+    async run() { const r = db.prepare(sql).run(...args); return { meta: { changes: r.changes } }; },
+  });
+  return {
+    _db: db,
+    prepare: (sql) => stmt(sql),
+    async batch(lista) {
+      db.exec("BEGIN");
+      try { const out = []; for (const s of lista) out.push(await s.all()); db.exec("COMMIT"); return out; }
+      catch (e) { db.exec("ROLLBACK"); throw e; }
+    },
+  };
+}
+
+let n = 0;
+async function prueba(nombre, fn) { CV._reiniciar(); await fn(); n++; console.log("✔", nombre); }
+CV.conectarCatalogo({ Tienda, FOTOS });
+
+await prueba("sin base D1 el catálogo es idéntico al fijo, precios incluidos", async () => {
+  const vivo = await CV.catalogoVivo({});
+  assert.equal(vivo.length, Tienda.PRODUCTOS.length);
+  // buscarProductos nunca falla: cae al catálogo fijo
+  const lista = await CV.buscarProductos({}, "");
+  assert.equal(lista.length, Tienda.PRODUCTOS.length);
+  for (const p of lista) { const f = Tienda.PRODUCTOS.find((x) => x.id === p.id); assert.deepEqual({ ...p, fotos: undefined }, { ...f, fotos: undefined }); assert.equal(p.stock, undefined); }
+});
+
+await prueba("con base vacía: mismos productos y precios, sin stock inventado, con fotos de referencia", async () => {
+  const env = { CENTRAL: d1() };
+  const lista = await CV.catalogoVivo(env);
+  assert.equal(lista.length, Tienda.PRODUCTOS.length);
+  for (const p of lista) {
+    const f = Tienda.PRODUCTOS.find((x) => x.id === p.id);
+    for (const k of Object.keys(f)) assert.deepEqual(p[k], f[k], `${p.id}.${k} cambió`);
+    assert.equal(p.stock, undefined); assert.equal(p.modo, undefined);
+    assert.ok(p.fotos.length > 0, `${p.id} sin fotos`);
+    assert.match(p.fotos[0], /^https:\/\/.+\/fotos\/.+\/1\.(jpe?g|png|webp)$/);
+  }
+});
+
+await prueba("conteo por medida: stock total, modo contado y luego bajo pedido al llegar a 0", async () => {
+  const env = { CENTRAL: d1() };
+  assert.deepEqual((await CV.moverStock(env, { producto: "acrilica", opcion: "40", cantidad: 30, motivo: "conteo", umbral: 10 })).queda, 30);
+  await CV.moverStock(env, { producto: "acrilica", opcion: "42", cantidad: 5, motivo: "conteo" });
+  let a = (await CV.catalogoVivo(env)).find((p) => p.id === "acrilica");
+  assert.equal(a.stock, 35); assert.equal(a.modo, "contado"); assert.deepEqual(a.stockPorOpcion, { 40: 30, 42: 5 }); assert.equal(a.stockBajo, false);
+  assert.equal((await CV.moverStock(env, { producto: "acrilica", opcion: "40", cantidad: -25, motivo: "venta", referencia: "P-1" })).queda, 5);
+  a = (await CV.catalogoVivo(env)).find((p) => p.id === "acrilica");
+  assert.equal(a.stockBajo, true);
+  await CV.moverStock(env, { producto: "acrilica", opcion: "40", cantidad: -99, motivo: "venta" }); // nunca queda negativo
+  await CV.moverStock(env, { producto: "acrilica", opcion: "42", cantidad: 0, motivo: "conteo" });
+  a = await CV.fichaProducto(env, "acrilica");
+  assert.equal(a.stock, 0); assert.equal(a.modo, "bajo_pedido");
+  assert.deepEqual(a.opciones.map((o) => [o.id, o.stock]), [["35", null], ["38", null], ["40", 0], ["42", 0], ["43", null]]);
+  const movs = env.CENTRAL._db.prepare("SELECT delta, queda, motivo FROM movimientos_stock ORDER BY id").all();
+  assert.deepEqual(movs.map((m) => [m.delta, m.queda, m.motivo]), [[30, 30, "conteo"], [5, 5, "conteo"], [-25, 5, "venta"], [-5, 0, "venta"], [-5, 0, "conteo"]]);
+});
+
+await prueba("valida producto, opción, motivo y cantidad", async () => {
+  const env = { CENTRAL: d1() };
+  assert.equal((await CV.moverStock(env, { producto: "nada", cantidad: 1 })).ok, false);
+  assert.equal((await CV.moverStock(env, { producto: "acrilica", opcion: "99", cantidad: 1 })).ok, false);
+  assert.equal((await CV.moverStock(env, { producto: "acrilica", cantidad: 1 })).ok, false, "espuela exige medida");
+  assert.equal((await CV.moverStock(env, { producto: "patapioja", opcion: "negra", cantidad: 1.5, motivo: "produccion" })).ok, false);
+  assert.equal((await CV.moverStock(env, { producto: "patapioja", opcion: "negra", cantidad: 1, motivo: "robo" })).ok, false);
+  assert.equal((await CV.moverStock(env, { producto: "patapioja", opcion: "negra", cantidad: 12, motivo: "produccion" })).ok, true);
+  assert.equal((await CV.moverStock(env, { producto: "esparadrapo", opcion: "tubo", cantidad: 3, motivo: "conteo" })).ok, true);
+  assert.equal((await CV.moverStock({}, { producto: "acrilica", opcion: "40", cantidad: 1 })).ok, false);
+});
+
+await prueba("producto oculto no se ofrece; publicado vuelve; días de encargo", async () => {
+  const env = { CENTRAL: d1() };
+  assert.equal((await CV.cambiarEstado(env, { producto: "cera", estado: "oculto" })).ok, true);
+  assert.ok(!(await CV.catalogoVivo(env)).some((p) => p.id === "cera"));
+  assert.ok(!(await CV.buscarProductos(env, "cera")).some((p) => p.id === "cera"));
+  await CV.cambiarEstado(env, { producto: "cera", estado: "publicado", encargoDias: 4 });
+  await CV.moverStock(env, { producto: "cera", opcion: "gruesa", cantidad: 0, motivo: "conteo" });
+  const c = (await CV.catalogoVivo(env)).find((p) => p.id === "cera");
+  assert.equal(c.modo, "bajo_pedido"); assert.equal(c.encargoDias, 4);
+  assert.equal((await CV.cambiarEstado(env, { producto: "cera", estado: "borrado" })).ok, false);
+});
+
+await prueba("buscar por texto sin tildes", async () => {
+  const env = { CENTRAL: d1() };
+  const r = await CV.buscarProductos(env, "acrilica");
+  assert.ok(r.some((p) => p.id === "acrilica"));
+  assert.ok(!r.some((p) => p.id === "esparadrapo"));
+});
+
+await prueba("CRM: crea contacto, actualiza sin borrar datos, filtra por etapa y sin respuesta", async () => {
+  const env = { CENTRAL: d1() };
+  const t0 = Date.now() - 72 * 3600e3;
+  assert.equal((await CV.registrarContacto(env, { tel: "+57 300 111 2233", nombre: "Pedro", pais: "Colombia", idioma: "es", resumen: "pregunta por acrílica", temperatura: "tibio", productos: ["acrilica"], fecha: t0 })).ok, true);
+  await CV.registrarContacto(env, { tel: "573001112233", resumen: "pidió precio por mayor", etapa: "cotizado" });
+  await CV.registrarContacto(env, { tel: "50688887777", nombre: "Ana", pais: "Costa Rica", idioma: "es", humano: true });
+  let c = await CV.listarContactos(env, { etapa: "cotizado" });
+  assert.equal(c.length, 1); assert.equal(c[0].nombre, "Pedro"); assert.equal(c[0].pais, "Colombia"); assert.equal(c[0].resumen, "pidió precio por mayor"); assert.equal(c[0].productos_interes, "acrilica");
+  c = await CV.listarContactos(env, { sinRespuestaHoras: 48 });
+  assert.deepEqual(c.map((x) => x.tel), ["573001112233"]);
+  assert.equal((await CV.cambiarEtapa(env, "57 300 111 2233", "cliente", "compró 24 pares")).ok, true);
+  assert.equal((await CV.cambiarEtapa(env, "000", "cliente")).ok, false);
+  assert.equal((await CV.registrarContacto(env, { tel: "12" })).ok, false);
+  assert.equal(env.CENTRAL._db.prepare("SELECT COUNT(*) n FROM interacciones").get().n, 3);
+});
+
+await prueba("rutas de la app: listar, cargar conteo, estado y contactos", async () => {
+  const env = { CENTRAL: d1() };
+  const h = { json: (d) => ({ status: 200, d }), error: (m, s = 400) => ({ status: s, m }), leerJSON: async (r) => r._cuerpo };
+  const req = (metodo, cuerpo, url = "https://x/api/admin/") => ({ method: metodo, _cuerpo: cuerpo, url });
+  let r = await CV.atenderCatalogoAdmin(req("POST", { producto: "acrilica", opcion: "40", cantidad: 12, motivo: "conteo" }), "catalogo/stock", env, h);
+  assert.equal(r.status, 200); assert.equal(r.d.queda, 12);
+  r = await CV.atenderCatalogoAdmin(req("GET"), "catalogo/productos", env, h);
+  const a = r.d.productos.find((p) => p.id === "acrilica");
+  assert.equal(a.stock, 12); assert.equal(a.opciones.find((o) => o.id === "40").stock, 12);
+  r = await CV.atenderCatalogoAdmin(req("POST", { producto: "x", estado: "oculto" }), "catalogo/estado", env, h);
+  assert.equal(r.status, 400);
+  r = await CV.atenderCatalogoAdmin(req("GET"), "catalogo/movimientos", env, h);
+  assert.equal(r.d.movimientos.length, 1);
+  r = await CV.atenderCatalogoAdmin(req("GET", null, "https://x/api/admin/catalogo/contactos?etapa=nuevo"), "catalogo/contactos", env, h);
+  assert.deepEqual(r.d.contactos, []);
+  r = await CV.atenderCatalogoAdmin(req("GET"), "catalogo/productos", {}, h);
+  assert.equal(r.status, 503);
+});
+
+console.log(`\n${n} pruebas pasaron`);

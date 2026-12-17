@@ -48,6 +48,9 @@ for (const carpeta of readdirSync(dirFotos)) {
 }
 writeFileSync(join(sitio, "js", "fotos-lista.js"),
   `// ARCHIVO GENERADO al publicar: lista de fotos que hay en la carpeta fotos/. No lo edites.\nwindow.FOTOS = ${JSON.stringify(FOTOS, null, 1)};\n`);
+// La misma lista para el servidor (catálogo en vivo de Talía: fotos de referencia de cada producto)
+writeFileSync(join(raiz, "servidor", "fotos.generado.js"),
+  `// ARCHIVO GENERADO por servidor/generar-paginas.mjs: fotos de cada producto. No lo edites.\nexport const FOTOS = ${JSON.stringify(FOTOS, null, 1)};\n`);
 
 /* ---------- 2. Precios para mostrar ---------- */
 // Precio de detal: lo que paga quien compra poco (es el que se muestra y el que va a Google)
