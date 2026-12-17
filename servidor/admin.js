@@ -73,6 +73,7 @@ export async function atenderAdmin(request, url, env, h) {
   }
   // Existencias, estado de productos y contactos (catálogo en vivo, base D1)
   if (ruta.startsWith("catalogo/")) return atenderCatalogoAdmin(request, ruta, env, h);
+  if (post && ruta === "conectar-telegram") { const r = await h.conectarTelegram(env); return r.ok ? h.json(r) : h.error(r.error); }
   if (get && ruta === "conexiones") return h.json({ ok: true, conexiones: await h.diagnostico(env) });
   // Notificaciones al celular (Web Push)
   if (get && ruta === "push") return h.json({ ok: true, publica: (await clavesVapid(env)).publica, ...(await estadoPush(env, String(url.searchParams.get("endpoint") || ""))) });

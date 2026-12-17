@@ -42,9 +42,10 @@
   // No borrar las variables que se agreguen en el panel de Cloudflare al publicar desde GitHub
   "keep_vars": true,
   // Datos NO secretos (los tokens van como "Secret" en el panel de Cloudflare, nunca aquí)
+  // TELEGRAM_CHAT_ID ya NO va aquí: cada publicación pisaba el valor del panel. El chat se conecta desde la app
+  // (Hoy → Conexiones → Conectar Telegram) y queda guardado en la base; la variable del panel queda de respaldo.
   // PAYPAL_MODO: "sandbox" mientras se prueba con claves de prueba; "live" con las claves reales
   "vars": {
-    "TELEGRAM_CHAT_ID": "8408950717",
     "PAYPAL_MODO": "live"
   },
   "observability": { "enabled": true }

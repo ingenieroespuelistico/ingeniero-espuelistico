@@ -129,12 +129,38 @@
       <section class="tarjeta"><h2>📦 Por despachar</h2>${listaPedidos(porDespachar, "Nada pendiente por despachar.")}</section>
       ${despachados.length ? `<section class="tarjeta"><h2>🚚 Despachados</h2>${listaPedidos(despachados.slice(0, 15), "")}</section>` : ""}
       ${carritos.length ? `<section class="tarjeta"><h2>🛒 Sin pagar (últimos 3 días)</h2>${listaPedidos(carritos.slice(0, 15), "")}</section>` : ""}
-      <section class="tarjeta"><h2>Conexiones</h2><div id="conexiones"><button class="btn btn--borde btn--ancho" id="revisar-conexiones">Revisar conexiones (pagos, envíos, calendario…)</button></div></section>
+      <section class="tarjeta"><h2>Conexiones</h2><div id="conexiones"><button class="btn btn--borde btn--ancho" id="revisar-conexiones">Revisar conexiones (pagos, envíos, calendario…)</button></div>
+        <details><summary>Telegram dejó de avisar</summary><p class="item__dato">1) Abra en Telegram el chat con su bot de avisos y escríbale <b>/start</b>. 2) Vuelva aquí y toque el botón. Los avisos quedan llegando a ese chat, aunque se publiquen cambios.</p>
+        <button class="btn btn--azul btn--ancho" id="conectar-telegram">Conectar Telegram</button></details></section>
     `);
     $("#revisar-conexiones").onclick = revisarConexiones;
+    $("#conectar-telegram").onclick = async (e) => {
+      e.target.disabled = true;
+      try { const r = await enviar("conectar-telegram", {}); aviso(`Telegram conectado: ${r.chat}. Le llegó un mensaje de prueba.`, 5000); }
+      catch (err) { aviso(err.message, 7000); }
+      e.target.disabled = false;
+    };
     activarPendientes();
     pintarNotificaciones();
   }
+
+  /* ---------- Versión nueva: la app instalada se recarga sola ---------- */
+  // En el celular, la app instalada puede quedarse días abierta en segundo plano con la versión vieja.
+  // Al volver a ella, si hay una versión nueva publicada, se recarga sola.
+  const VERSION_APP = (document.querySelector('script[src*="admin.js"]') || {}).src || "";
+  async function hayVersionNueva() {
+    try {
+      const html = await (await fetch("/admin/", { cache: "no-store" })).text();
+      const m = html.match(/admin\.js\?v=\d+/);
+      return Boolean(m && !VERSION_APP.includes(m[0]));
+    } catch (e) { return false; }
+  }
+  let ultimaRevision = Date.now();
+  document.addEventListener("visibilitychange", async () => {
+    if (document.visibilityState !== "visible" || Date.now() - ultimaRevision < 60000) return;
+    ultimaRevision = Date.now();
+    if (await hayVersionNueva()) location.reload();
+  });
 
   /* ---------- Notificaciones en este celular (Web Push) ---------- */
   const deB64u = (s) => Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
@@ -267,7 +293,7 @@
     try {
       const c = (await api("conexiones")).conexiones;
       const extra = (k, x) => k === "mercadoPago" && x.ok ? (x.cuentaDePrueba ? " · cuenta de PRUEBA" : " · cuenta real") : k === "paypal" && x.ok ? ` · ${x.modo}` : k === "sistecredito" && x.ambiente ? ` · ${x.ambiente === "Production" ? "cobros reales" : "PRUEBAS (Staging)"}${x.ok && x.prueba ? " · " + x.prueba : ""}${!x.ok && x.claves ? " · largo de las claves: " + x.claves : ""}` : k === "googleCalendar" && x.ok ? ` · ${x.calendario}` : k === "telegram" && x.ok && x.bot ? ` · @${x.bot}${x.chat ? " → " + x.chat : ""}` : "";
-      caja.innerHTML = `<ul class="linea-tiempo">${Object.keys(NOMBRES_CONEXION).filter((k) => c[k]).map((k) => `<li>${c[k].ok ? "✅" : "❌"} <b>${esc(NOMBRES_CONEXION[k])}</b>${esc(extra(k, c[k]))}${!c[k].ok && (c[k].error || c[k].estado) ? `<small>${esc(c[k].error || "Error " + c[k].estado)}</small>` : ""}</li>`).join("")}</ul><p class="ayuda">Versión del servidor: ${esc(c.version)}</p>`;
+      caja.innerHTML = `<ul class="linea-tiempo">${Object.keys(NOMBRES_CONEXION).filter((k) => c[k]).map((k) => `<li>${c[k].ok ? "✅" : "❌"} <b>${esc(NOMBRES_CONEXION[k])}</b>${esc(extra(k, c[k]))}${!c[k].ok && (c[k].error || c[k].estado) ? `<small>${esc(c[k].error || "Error " + c[k].estado)}</small>` : ""}</li>`).join("")}</ul><p class="ayuda">Versión del servidor: ${esc(c.version)} · app ${esc((VERSION_APP.match(/v=(\d+)/) || [])[1] || "?")}</p>`;
     } catch (e) { caja.innerHTML = `<p class="vacio">${esc(e.message)}</p>`; }
   }
 
