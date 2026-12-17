@@ -178,6 +178,18 @@ export async function buscarProductos(env, texto) {
   return lista.filter((p) => { const t = normal([p.id, p.nombre, p.detalle, p.descripcion].join(" ")); return q.some((w) => t.includes(w)); });
 }
 
+// Lo que ve la tienda: solo si está oculto, disponible o por encargo (nunca las cantidades)
+export async function estadoPublico(env) {
+  const lista = await catalogoVivo(env).catch(() => null);
+  if (!lista) return { productos: [] };
+  const visibles = new Set(lista.map((p) => p.id));
+  return { productos: productosFijos().map((p) => {
+    if (!visibles.has(p.id)) return { id: p.id, estado: "oculto" };
+    const m = lista.find((x) => x.id === p.id);
+    return m.modo ? { id: p.id, modo: m.modo === "contado" ? "disponible" : "encargo", encargoDias: m.encargoDias || null } : { id: p.id };
+  }) };
+}
+
 /* ---------------- Existencias (escritura) ---------------- */
 // Fija el conteo de una opción (conteo) o le suma/resta (producción, venta, devolución, ajuste)
 export async function moverStock(env, { producto, opcion = "", cantidad, motivo = "ajuste", referencia = null, umbral }) {
@@ -206,7 +218,16 @@ export async function moverStock(env, { producto, opcion = "", cantidad, motivo 
       .bind(producto, opcion, queda - antes, queda, motivo, referencia, ahora),
   ]);
   olvidar();
-  return { ok: true, producto, opcion, antes, queda };
+  // Aviso por Telegram cuando cruza el umbral de stock bajo (solo al cruzarlo, no en cada movimiento)
+  const fila = await db.prepare("SELECT umbral FROM existencias WHERE producto_id = ? AND opcion = ?").bind(producto, opcion).first();
+  const lim = (fila && fila.umbral) || 0;
+  let avisado = false;
+  if (H.telegram && lim > 0 && queda <= lim && antes > lim) {
+    const nom = opcion ? `${p.nombre} (${(opciones.find((o) => o.id === opcion) || {}).nombre || opcion})` : p.nombre;
+    await Promise.resolve(H.telegram(env, `📦 Stock bajo: ${nom}. Quedan ${queda}${queda === 0 ? " (Talía lo ofrecerá por encargo)" : ""}.`)).catch(() => {});
+    avisado = true;
+  }
+  return { ok: true, producto, opcion, antes, queda, avisado };
 }
 export async function cambiarEstado(env, { producto, estado, encargoDias }) {
   const db = await base(env);

@@ -68,9 +68,9 @@
   addEventListener("hashchange", () => { if (!$("#app").hidden) pintar(); });
   function pintar() {
     const { k, v } = ruta();
-    const seccion = { pedido: "pedidos", cliente: "clientes", pqrs: "hoy", pqr: "hoy" }[k] || k;
+    const seccion = { pedido: "pedidos", cliente: "clientes", pqrs: "hoy", pqr: "hoy", stock: "hoy", producto: "hoy" }[k] || k;
     $$(".menu a").forEach((a) => { if (a.dataset.seccion === seccion) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
-    const vistas = { hoy: vistaHoy, pedidos: vistaPedidos, pedido: () => vistaPedido(v), clientes: vistaClientes, cliente: () => vistaCliente(v), nuevo: vistaNuevo, pqrs: vistaPQRs, pqr: () => vistaPQR(v) };
+    const vistas = { hoy: vistaHoy, pedidos: vistaPedidos, pedido: () => vistaPedido(v), clientes: vistaClientes, cliente: () => vistaCliente(v), nuevo: vistaNuevo, pqrs: vistaPQRs, pqr: () => vistaPQR(v), stock: vistaStock, producto: () => vistaProducto(v) };
     (vistas[k] || vistaHoy)();
     scrollTo(0, 0);
   }
@@ -115,6 +115,7 @@
         <a class="kpi" href="#pedidos=despachado"><strong>${despachados.length}</strong><span>Despachados (confirmar entrega)</span></a>
         <a class="kpi" href="#pedidos=proveedores"><strong>${proveedores.length}</strong><span>Proveedores por pagar</span></a>
         <a class="kpi" href="#pedidos=sin_costo"><strong>${sinCosto.length}</strong><span>Sin costo registrado</span></a>
+        <a class="kpi kpi--ancho" href="#stock" id="kpi-stock"><strong>📦 Stock</strong><span>Existencias por medida y color: lo que Talía ofrece y la tienda muestra</span></a>
         <a class="kpi kpi--ancho ${pqrAbiertas ? "kpi--alerta" : ""}" href="#pqrs"><strong>${pqrAbiertas}</strong><span>Peticiones, quejas y reclamos por responder (máximo 15 días hábiles)</span></a>
       </div>
       <section class="tarjeta">
@@ -508,6 +509,88 @@
       const t = $("#nota-cliente").value.trim(); if (!t) return;
       try { await enviar("cliente", { celular: c.celular, nota: t }); aviso("Nota guardada"); vistaCliente(c.celular); } catch (e) { aviso(e.message, 4000); }
     };
+  }
+
+  /* ---------- Stock (catálogo en vivo: existencias por opción, productos ocultos) ---------- */
+  const MOTIVOS = { conteo: "Conteo (fijar cantidad)", produccion: "Producción (sumar)", venta: "Venta (restar)", devolucion: "Devolución (sumar)", ajuste: "Ajuste (+ o −)" };
+  let catalogo = null;
+  const estadoStock = (p) => (p.estado === "oculto" ? `<span class="etiqueta marca-falta">Oculto</span>`
+    : p.stock == null ? `<span class="etiqueta">Sin conteo</span>`
+    : p.stock > 0 ? `<span class="etiqueta ${p.stockBajo ? "e-por_despachar" : "marca-ok"}">${p.stockBajo ? "Bajo · " : ""}${p.stock}</span>`
+    : `<span class="etiqueta e-por_despachar">Por encargo</span>`);
+  async function cargarCatalogo() { catalogo = (await api("catalogo/productos")).productos; return catalogo; }
+  async function vistaStock() {
+    titulo("Stock");
+    vista(`<p class="vacio">Cargando…</p>`);
+    try { await cargarCatalogo(); } catch (e) { vista(`<p class="vacio">${esc(e.message)}</p>`); return; }
+    const bajos = catalogo.filter((p) => p.stockBajo && p.estado !== "oculto").length;
+    vista(`
+      <section class="tarjeta">
+        <h2>Cómo funciona</h2>
+        <p class="item__dato">Cargue cuántas hay de cada medida o color. Talía y la tienda lo ven en menos de un minuto. Si llega a cero, Talía ofrece hacerlo por encargo. Un producto sin conteo se comporta como siempre.</p>
+        ${bajos ? `<p class="item__dato"><b>${bajos} ${bajos === 1 ? "producto está" : "productos están"} con stock bajo.</b></p>` : ""}
+      </section>
+      <div class="lista">${catalogo.map((p) => `<a class="item" href="#producto=${encodeURIComponent(p.id)}">
+        <span><span class="item__nombre">${esc(p.nombre)}</span><br><span class="item__dato">${p.opciones.length ? p.opciones.map((o) => `${esc(o.id)}: ${o.stock == null ? "—" : o.stock}`).join(" · ") : ""}</span></span>
+        <span>${estadoStock(p)}</span></a>`).join("")}</div>
+      <section class="tarjeta"><h2>Últimos movimientos</h2><div id="movimientos"><p class="vacio">Cargando…</p></div></section>`);
+    pintarMovimientos(null);
+  }
+  async function pintarMovimientos(producto) {
+    const caja = $("#movimientos"); if (!caja) return;
+    try {
+      const nombre = (id) => ((catalogo || []).find((p) => p.id === id) || {}).nombre || id;
+      const movs = (await api("catalogo/movimientos")).movimientos.filter((m) => !producto || m.producto_id === producto).slice(0, 30);
+      caja.innerHTML = movs.length ? `<ul class="linea-tiempo">${movs.map((m) => `<li>${producto ? "" : esc(nombre(m.producto_id)) + " · "}${m.opcion ? esc(m.opcion) + " · " : ""}${esc((MOTIVOS[m.motivo] || m.motivo).split(" (")[0])}: ${m.delta > 0 ? "+" : ""}${m.delta} → quedan ${m.queda}<small>${fechaHora(new Date(m.fecha).toISOString())}</small></li>`).join("")}</ul>`
+        : `<p class="vacio">Todavía no hay movimientos.</p>`;
+    } catch (e) { caja.innerHTML = `<p class="vacio">${esc(e.message)}</p>`; }
+  }
+  async function vistaProducto(id) {
+    titulo("Stock");
+    if (!catalogo || !catalogo.some((p) => p.id === id)) {
+      vista(`<p class="vacio">Cargando…</p>`);
+      try { await cargarCatalogo(); } catch (e) { vista(`<p class="vacio">${esc(e.message)}</p>`); return; }
+    }
+    const p = catalogo.find((x) => x.id === id);
+    if (!p) { vista(`<p class="vacio">No encontramos ese producto.</p>`); return; }
+    titulo(p.nombre);
+    const opciones = p.opciones.length ? p.opciones : [{ id: "", nombre: "Producto completo", stock: p.stock }];
+    vista(`
+      <section class="tarjeta">
+        <div class="cabeza"><h2>${esc(p.nombre)}</h2><small>${estadoStock(p)}</small></div>
+        ${p.fotos && p.fotos[0] ? `<img src="${esc(p.fotos[0])}" alt="" style="width:100%;max-height:220px;object-fit:contain;border-radius:12px;background:#fff">` : ""}
+        <label class="interruptor" style="display:flex;justify-content:space-between;align-items:center;gap:12px">Visible en la tienda y para Talía<input type="checkbox" id="visible" ${p.estado === "oculto" ? "" : "checked"}></label>
+        <div class="fila-form"><label>Días para fabricar por encargo<input id="encargo" type="number" inputmode="numeric" min="1" max="90" placeholder="Ej: 3" value="${p.encargoDias || ""}"></label><button class="btn btn--borde" id="guardar-estado">Guardar</button></div>
+      </section>
+      <section class="tarjeta">
+        <h2>Existencias</h2>
+        <dl class="filas">${opciones.map((o) => `<div><dt>${esc(o.nombre)}</dt><dd>${o.stock == null ? "Sin conteo" : o.stock}</dd></div>`).join("")}</dl>
+        <form id="form-stock" class="tarjeta" style="padding:0;border:0">
+          ${p.opciones.length ? `<label>${p.opciones[0].nombre.includes("líneas") ? "Medida" : "Opción"}<select id="s-opcion">${p.opciones.map((o) => `<option value="${esc(o.id)}">${esc(o.nombre)}</option>`).join("")}</select></label>` : ""}
+          <label>Qué pasó<select id="s-motivo">${Object.entries(MOTIVOS).map(([k, t]) => `<option value="${k}">${esc(t)}</option>`).join("")}</select></label>
+          <label>Cantidad<input id="s-cantidad" type="number" inputmode="numeric" step="1" required placeholder="Ej: 24"></label>
+          <label>Avisarme cuando queden (opcional)<input id="s-umbral" type="number" inputmode="numeric" min="0" step="1" placeholder="Ej: 12"></label>
+          <button class="btn btn--azul btn--ancho" type="submit">Guardar existencias</button>
+        </form>
+      </section>
+      <section class="tarjeta"><h2>Movimientos</h2><div id="movimientos"><p class="vacio">Cargando…</p></div></section>
+      <a class="btn btn--borde btn--ancho" href="#stock">← Todos los productos</a>`);
+    $("#guardar-estado").onclick = async () => {
+      try { await enviar("catalogo/estado", { producto: p.id, estado: $("#visible").checked ? "publicado" : "oculto", encargoDias: $("#encargo").value }); aviso("Guardado"); await cargarCatalogo(); vistaProducto(p.id); } catch (e) { aviso(e.message, 4000); }
+    };
+    $("#visible").onchange = () => $("#guardar-estado").click();
+    $("#form-stock").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const motivo = $("#s-motivo").value, n = Math.trunc(Number($("#s-cantidad").value));
+      if (!Number.isFinite(n)) return;
+      // Venta resta; producción y devolución suman; ajuste se toma con su signo; conteo fija la cantidad
+      const cantidad = motivo === "venta" ? -Math.abs(n) : ["produccion", "devolucion"].includes(motivo) ? Math.abs(n) : n;
+      const cuerpo = { producto: p.id, opcion: $("#s-opcion") ? $("#s-opcion").value : "", motivo, cantidad };
+      if ($("#s-umbral").value !== "") cuerpo.umbral = $("#s-umbral").value;
+      const b = $("#form-stock button"); b.disabled = true;
+      try { const r = await enviar("catalogo/stock", cuerpo); aviso(`Listo: quedan ${r.queda}`); await cargarCatalogo(); vistaProducto(p.id); } catch (err) { aviso(err.message, 4000); b.disabled = false; }
+    });
+    pintarMovimientos(p.id);
   }
 
   /* ---------- Nuevo pedido (ventas por WhatsApp, en persona, etc.) ---------- */

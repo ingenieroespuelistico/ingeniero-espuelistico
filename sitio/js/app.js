@@ -225,8 +225,26 @@
       </article>`;
   }
 
+  // Disponibilidad en vivo (la carga la app de pedidos): oculta productos y marca "Por encargo". Si falla, no cambia nada.
+  let disponibilidad = null;
+  function pintarDisponibilidad() {
+    const aplicar = (d) => (d.productos || []).forEach((x) => {
+      const card = document.querySelector(`.producto[data-producto="${CSS.escape(x.id)}"]`);
+      if (!card) return;
+      if (x.estado === "oculto") { card.hidden = true; return; }
+      if (x.modo && !card.querySelector(".producto__chip--stock")) {
+        const chip = document.createElement("p");
+        chip.className = "producto__chip producto__chip--stock";
+        chip.textContent = x.modo === "disponible" ? "Disponible para despacho" : `Por encargo${x.encargoDias ? ` · ${x.encargoDias} ${x.encargoDias === 1 ? "día" : "días"}` : ""}`;
+        card.querySelector(".producto__precio").after(chip);
+      }
+    });
+    if (disponibilidad) return aplicar(disponibilidad);
+    fetch("/api/catalogo").then((r) => (r.ok ? r.json() : null)).then((d) => { if (d) { disponibilidad = d; aplicar(d); } }).catch(() => {});
+  }
   function pintarCatalogo() {
     $("#lista-productos").innerHTML = PRODUCTOS.map(tarjeta).join("");
+    pintarDisponibilidad();
     $$(".producto").forEach((card) => {
       const id = card.dataset.producto;
       buscarFoto(id, 1).then((f) => {
