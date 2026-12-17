@@ -11,7 +11,7 @@ const { ejecutar, paisPorNumero, agendaEnOrden, saludoSegunHora, quitarSaludo, n
 /* ---------- simulaciones ---------- */
 let llamadas = [], guion = [], historial = [], nEnv = 0, enviaFalla = false, ocupadoGoogle = [];
 let stc = { n: 0, tx: new Map(), crear: null, alConsultar: null, clavesMalas: false, sinConfiguracion: false };
-let tgFalla = null; // respuesta de error de Telegram a simular // transacciones simuladas de Sistecrédito
+let tgFalla = null, tgUpdates = []; // respuesta de error de Telegram a simular // transacciones simuladas de Sistecrédito
 const calendarioGoogle = new Map(); let nCal = 0; // citas simuladas: id → { start, end, summary }
 const J = (d, s = 200) => new Response(JSON.stringify(d), { status: s, headers: { "content-type": "application/json" } });
 globalThis.fetch = async (url, op = {}) => {
@@ -25,7 +25,8 @@ globalThis.fetch = async (url, op = {}) => {
   if (url.startsWith("https://api.anthropic.com/")) { const r = guion.shift(); if (typeof r === "function") return J(await r()); return r ? (r.estado ? J(r.cuerpo, r.estado) : J(r)) : J({ error: "sin guion" }, 500); }
   if (url.startsWith("https://api.telegram.org/")) {
     if (url.endsWith("/getMe")) return J({ ok: true, result: { username: "espuelas_avisos_bot" } });
-    if (tgFalla) return J(tgFalla, 400);
+    if (url.includes("/getUpdates")) return J({ ok: true, result: tgUpdates });
+    if (tgFalla) { const f = tgFalla; if (f.unaVez) tgFalla = null; return J(f, 400); }
     return J({ ok: true, result: { message_id: 1, chat: { id: 5551234, first_name: "Alexander", type: "private" } } });
   }
   if (url === "https://api.envia.com/locate") return J({ city: "05001000", state: "AN", name: "Medellín" });
@@ -1167,7 +1168,35 @@ await prueba("Telegram: la revisión de Conexiones envía un mensaje de prueba y
   assert.match(c.error, /chat not found/); assert.match(c.error, /escríbele \/start/);
   tgFalla = null;
   c = (await app({ ...env, TELEGRAM_CHAT_ID: "" }, "conexiones")).conexiones.telegram;
-  assert.match(c.error, /Falta TELEGRAM_CHAT_ID/);
+  assert.match(c.error, /no está conectado/);
+});
+
+await prueba("Telegram: el chat conectado desde la app no se pierde al publicar y el cambio de grupo se arregla solo", async () => {
+  const env = nuevoEnv({ ADMIN_CLAVE: "clave-admin-larga-1234567890", TELEGRAM_CHAT_ID: "" });
+  // sin mensajes al bot: explica qué hacer
+  tgUpdates = [];
+  let r = await app(env, "conectar-telegram", {});
+  assert.equal(r.ok, false); assert.match(r.error, /escriba \/start/);
+  // el dueño le escribe /start al bot desde su chat nuevo
+  tgUpdates = [{ update_id: 1, message: { text: "hola", chat: { id: 111, first_name: "Otro", type: "private" } } },
+    { update_id: 2, message: { text: "/start", chat: { id: 7770001, first_name: "Alexander", type: "private" } } }];
+  r = await app(env, "conectar-telegram", {});
+  assert.equal(r.ok, true); assert.equal(r.id, "7770001"); assert.equal(r.chat, "Alexander");
+  assert.equal(await env.PEDIDOS.get("telegram:chat"), "7770001");
+  // los avisos van a ese chat aunque la variable de Cloudflare diga otro (como cuando una publicación la pisaba)
+  llamadas = [];
+  const env2 = { ...env, TELEGRAM_CHAT_ID: "8408950717" };
+  await app(env2, "conexiones");
+  assert.equal(JSON.parse(llamadas.filter((l) => l.url.endsWith("/sendMessage")).at(-1).cuerpo).chat_id, "7770001");
+  // si el grupo cambia de número, se guarda el nuevo y el aviso se reintenta solo
+  tgFalla = { ok: false, error_code: 400, description: "Bad Request: group chat was upgraded to a supergroup chat", parameters: { migrate_to_chat_id: -1009998887776 }, unaVez: true };
+  llamadas = [];
+  await env.PEDIDOS.put("telegram:chat", "-555");
+  assert.equal(await worker._telegram(env2, "aviso de prueba"), true);
+  const envios = llamadas.filter((l) => l.url.endsWith("/sendMessage")).map((l) => JSON.parse(l.cuerpo).chat_id);
+  assert.deepEqual(envios, ["-555", "-1009998887776"]);
+  assert.equal(await env.PEDIDOS.get("telegram:chat"), "-1009998887776");
+  tgFalla = null; tgUpdates = [];
 });
 
 /* ---------- Productos solo por WhatsApp y notificaciones ---------- */

@@ -1,4 +1,5 @@
 // App de pedidos: recibe las notificaciones (Web Push) y abre la app en el lugar del aviso al tocarlas.
+// Sin caché propia: la app siempre pide la versión más nueva al servidor.
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
 

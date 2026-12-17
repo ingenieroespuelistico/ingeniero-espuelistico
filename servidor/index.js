@@ -138,7 +138,7 @@ export default {
       }
       if (ruta.startsWith("/api/admin/")) {
         if (!(await dentroDelLimite(request, env, "/api/admin"))) return error("Demasiadas solicitudes. Espera un minuto.", 429);
-        return await atenderAdmin(request, url, env, { json, error, leerJSON, mismoOrigen, telegram, idPedido, CABECERAS, diagnostico });
+        return await atenderAdmin(request, url, env, { json, error, leerJSON, mismoOrigen, telegram, conectarTelegram, idPedido, CABECERAS, diagnostico });
       }
       if (ruta.startsWith("/api/")) return error("No encontrado", 404);
       // Videos y audios: el iPhone solo los reproduce si el servidor entrega pedazos (Range)
@@ -658,18 +658,51 @@ async function procesarPago(id, env) {
   return true;
 }
 
+// ¿A qué chat de Telegram van los avisos? Primero el que se conectó desde la app (guardado en la base, no se pierde
+// al publicar); si no hay, el de la variable TELEGRAM_CHAT_ID de Cloudflare.
+const CLAVE_CHAT_TG = "telegram:chat";
+async function chatTelegram(env) {
+  const guardado = env.PEDIDOS ? await env.PEDIDOS.get(CLAVE_CHAT_TG).catch(() => null) : null;
+  return String(guardado || env.TELEGRAM_CHAT_ID || "").trim();
+}
+export { telegram as _telegram }; // solo para las pruebas
 // Cada aviso va a Telegram y, al mismo tiempo, como notificación a los celulares donde se activó en la app de pedidos
 async function telegram(env, mensaje, silencioso = false) {
   const push = notificar(env, { ...desdeTelegram(mensaje), silencioso }).catch((e) => { console.error("Push", e && e.message); return 0; });
   const token = String(env.TELEGRAM_TOKEN || "").trim().replace(/^bot/i, "");
-  if (!token || !env.TELEGRAM_CHAT_ID) { await push; return false; }
-  const r = await fetchT(`https://api.telegram.org/bot${token}/sendMessage`, {
+  let chat = await chatTelegram(env);
+  if (!token || !chat) { await push; return false; }
+  const enviarA = (id) => fetchT(`https://api.telegram.org/bot${token}/sendMessage`, {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ chat_id: env.TELEGRAM_CHAT_ID, text: mensaje, parse_mode: "HTML", disable_web_page_preview: true, disable_notification: Boolean(silencioso) }),
+    body: JSON.stringify({ chat_id: id, text: mensaje, parse_mode: "HTML", disable_web_page_preview: true, disable_notification: Boolean(silencioso) }),
   });
-  if (!r.ok) console.error("Telegram", r.status, (await r.text()).slice(0, 300));
+  let r = await enviarA(chat);
+  if (!r.ok) {
+    const d = await r.json().catch(() => ({}));
+    const nuevo = d.parameters && d.parameters.migrate_to_chat_id;
+    // Si el grupo de Telegram cambió de número, se guarda el nuevo solo y se reintenta
+    if (nuevo && env.PEDIDOS) { await env.PEDIDOS.put(CLAVE_CHAT_TG, String(nuevo)); chat = String(nuevo); r = await enviarA(chat); }
+    else console.error("Telegram", r.status, String(d.description || "").slice(0, 300));
+  }
   await push;
   return r.ok;
+}
+// Conectar Telegram desde la app: el dueño le escribe /start al bot y toca "Conectar Telegram".
+// Se busca el último mensaje que recibió el bot y ese chat queda guardado en la base (no depende de Cloudflare).
+async function conectarTelegram(env) {
+  const t = String(env.TELEGRAM_TOKEN || "").trim().replace(/^bot/i, "");
+  if (!t) return { ok: false, error: "Falta TELEGRAM_TOKEN en Cloudflare." };
+  const d = await (await fetchT(`https://api.telegram.org/bot${t}/getUpdates?limit=100&allowed_updates=${encodeURIComponent('["message"]')}`)).json().catch(() => ({}));
+  if (!d.ok) return { ok: false, error: `Telegram no respondió: ${d.description || "sin respuesta"}` };
+  const msjs = (d.result || []).map((u) => u.message).filter((m) => m && m.chat);
+  const ultimo = msjs.filter((m) => /^\/start\b/i.test(m.text || "")).pop() || msjs.pop();
+  if (!ultimo) return { ok: false, error: "El bot no tiene mensajes recientes. Abra el chat con el bot en Telegram, escriba /start y vuelva a tocar Conectar." };
+  const c = ultimo.chat, id = String(c.id);
+  await env.PEDIDOS.put(CLAVE_CHAT_TG, id);
+  const nombre = c.title || [c.first_name, c.last_name].filter(Boolean).join(" ") || c.username || id;
+  await fetchT(`https://api.telegram.org/bot${t}/sendMessage`, { method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ chat_id: id, text: "✅ Listo: los avisos de la tienda llegan a este chat." }) }).catch(() => null);
+  return { ok: true, chat: nombre, id };
 }
 
 /* ---------------- PayPal (otros países, en dólares) ---------------- */
@@ -1216,13 +1249,13 @@ async function diagnostico(env) {
 // o el error exacto de Telegram (chat equivocado, bot bloqueado, grupo que cambió de número…).
 async function probarTelegram(env) {
   const t = String(env.TELEGRAM_TOKEN || "").trim().replace(/^bot/i, "");
-  const chat = String(env.TELEGRAM_CHAT_ID || "").trim();
+  const chat = await chatTelegram(env);
   if (!t) return { ok: false, error: "Falta TELEGRAM_TOKEN en Cloudflare" };
   const me = await (await fetchT(`https://api.telegram.org/bot${t}/getMe`)).json().catch(() => ({}));
   if (!me.ok) return { ok: false, error: `Telegram rechazó el token del bot: ${me.description || "sin respuesta"}` };
   const bot = me.result && me.result.username;
-  if (!chat) return { ok: false, bot, error: "Falta TELEGRAM_CHAT_ID en Cloudflare" };
-  if (/\s|["']/.test(String(env.TELEGRAM_CHAT_ID))) return { ok: false, bot, error: "TELEGRAM_CHAT_ID tiene espacios o comillas: pega solo el número" };
+  if (!chat) return { ok: false, bot, error: "Telegram no está conectado: escríbale /start al bot y toque Conectar Telegram" };
+  if (/\s|["']/.test(chat)) return { ok: false, bot, error: "TELEGRAM_CHAT_ID tiene espacios o comillas: pega solo el número" };
   const r = await fetchT(`https://api.telegram.org/bot${t}/sendMessage`, {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ chat_id: chat, text: `🔧 Prueba de conexión desde la app de pedidos (versión ${VERSION}). Si ves este mensaje, los avisos llegan a este chat.`, disable_notification: true }),
