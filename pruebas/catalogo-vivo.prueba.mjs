@@ -165,4 +165,84 @@ await prueba("rutas de la app: listar, cargar conteo, estado y contactos", async
   assert.equal(r.status, 503);
 });
 
+// R2 simulado
+function r2() {
+  const m = new Map();
+  return { _m: m,
+    async put(k, v, o) { m.set(k, { body: new Uint8Array(v), httpMetadata: (o || {}).httpMetadata }); },
+    async get(k) { const x = m.get(k); return x ? { body: x.body, httpMetadata: x.httpMetadata } : null; },
+    async delete(k) { m.delete(k); } };
+}
+const fichaVariantes = { nombre: "Vitaminas para gallo", tipo: "variantes", etiquetaVariante: "Tamaño", detalle: "Frasco", descripcion: "Vitaminas.",
+  variantes: [{ nombre: "Frasco 100 ml", peso: 150, precio: 25000 }, { nombre: "Frasco 250 ml", peso: 320, precio: 45000 }] };
+
+await prueba("valida la ficha de un producto nuevo", async () => {
+  CV.conectarCatalogo({ Tienda });
+  assert.ok(CV.validarProducto(fichaVariantes, "x").producto);
+  assert.match(CV.validarProducto({ ...fichaVariantes, variantes: [{ nombre: "A", peso: 10, precio: "4.000" }] }, "x").errores.join(), /Precio no válido/);
+  assert.match(CV.validarProducto({ nombre: "Espuela roja", tipo: "espuela", medidas: "38, 99", pesoPar: 4,
+    precios: { minorista: 4000, mayorista: 4100, distribuidor: 3300, gran_distribuidor: 3000 } }, "x").errores.join(" "), /Medidas no válidas: 99.*debe bajar/);
+  const e = CV.validarProducto({ nombre: "Espuela roja", tipo: "espuela", medidas: "38,40", pesoPar: 4.5, color: "#c8102e",
+    precios: { minorista: 4200, mayorista: 3900, distribuidor: 3500, gran_distribuidor: 3200 } }, "espuela-roja").producto;
+  assert.deepEqual(e.medidas, [38, 40]); assert.equal(e.precios.minorista, 4200);
+  assert.match(CV.validarProducto({ nombre: "Cera", tipo: "unidad-docena", variantes: [{ nombre: "X", peso: 30, unidad: 5000, docena: 4000 }] }, "x").errores.join(), /docena vale menos/);
+  assert.ok(CV.validarProducto({ nombre: "a", tipo: "otro" }, "x").errores.length >= 2);
+});
+
+await prueba("producto nuevo: borrador → fotos en R2 → publicar → la tienda, el cobro y Talía lo ven", async () => {
+  const env = { CENTRAL: d1(), FOTOS_R2: r2() };
+  CV.conectarCatalogo({ Tienda });
+  const g = await CV.guardarNuevo(env, { datos: fichaVariantes });
+  assert.equal(g.ok, true); assert.equal(g.id, "vitaminas-para-gallo"); assert.equal(g.estado, "borrador");
+  // un borrador no aparece en ningún lado
+  assert.ok(!(await CV.catalogoVivo(env)).some((p) => p.id === g.id));
+  assert.match((await CV.publicarNuevo(env, g.id, "publicado")).error, /sin al menos una foto/);
+  // fotos
+  assert.equal((await CV.subirFoto(env, g.id, "image/gif", new Uint8Array(10))).ok, false);
+  assert.equal((await CV.subirFoto(env, "no-existe", "image/webp", new Uint8Array(10))).ok, false);
+  assert.equal((await CV.subirFoto(env, g.id, "image/webp", new Uint8Array(CV.MAX_FOTO + 1))).ok, false);
+  const f1 = await CV.subirFoto(env, g.id, "image/webp", new Uint8Array([1, 2, 3]));
+  const f2 = await CV.subirFoto(env, g.id, "image/jpeg", new Uint8Array([4, 5]));
+  assert.match(f1.url, /^\/fotos\/p\/vitaminas-para-gallo\/[a-z0-9]+\.webp$/);
+  const servida = await CV.servirFoto(env, f2.url);
+  assert.equal(servida.status, 200); assert.equal(servida.headers.get("Content-Type"), "image/jpeg");
+  assert.equal((await CV.servirFoto(env, "/fotos/p/../secreto.webp")).status, 404);
+  // publicar
+  assert.equal((await CV.publicarNuevo(env, g.id, "publicado")).ok, true);
+  const vivo = (await CV.catalogoVivo(env)).find((p) => p.id === g.id);
+  assert.ok(vivo && vivo.dinamico); assert.deepEqual(vivo.fotos, [f1.url, f2.url].map((u) => Tienda.NEGOCIO.sitio.replace(/\/+$/, "") + u));
+  // el motor de precios del servidor lo cobra igual que a los fijos
+  const linea = { producto: g.id, variante: "frasco-250-ml", cantidad: 2 };
+  assert.equal(Tienda.Calculo.lineaValida(linea), true);
+  assert.equal(Tienda.Calculo.subtotal([linea]), 90000);
+  assert.equal(Tienda.Calculo.pesoGramos([linea]), 100 + 640);
+  // stock por opción funciona igual
+  assert.equal((await CV.moverStock(env, { producto: g.id, opcion: "frasco-100-ml", cantidad: 6, motivo: "conteo" })).queda, 6);
+  // script de la tienda
+  const js = await (await CV.scriptTienda(env)).text();
+  const win = {}; new Function("window", js)(win);
+  assert.equal(win.CATALOGO.length, 1); assert.equal(win.CATALOGO[0].id, g.id); assert.equal(win.CATALOGO[0].variantes[1].precio, 45000);
+  assert.deepEqual(win.FOTOS_VIVAS[g.id], [f1.url, f2.url]);
+  // ordenar y borrar fotos
+  const ids = env.CENTRAL._db.prepare("SELECT id FROM fotos ORDER BY id").all().map((x) => x.id);
+  await CV.ordenarFotos(env, g.id, [ids[1], ids[0]]);
+  assert.deepEqual((await CV.fichaProducto(env, g.id)).fotos.map((u) => u.replace(/^https:\/\/[^/]+/, "")), [f2.url, f1.url]);
+  await CV.borrarFoto(env, ids[1]);
+  assert.equal(env.FOTOS_R2._m.size, 1);
+  // editar: no cambia el id ni el estado
+  const e2 = await CV.guardarNuevo(env, { id: g.id, datos: { ...fichaVariantes, nombre: "Vitaminas premium" } });
+  assert.equal(e2.id, g.id); assert.equal(e2.estado, "publicado");
+  // ocultar: sale de la lista del cobro
+  await CV.publicarNuevo(env, g.id, "oculto");
+  assert.equal(Tienda.Calculo.lineaValida(linea), false);
+  assert.ok(!Tienda.PRODUCTOS.some((p) => p.dinamico));
+  assert.equal(Tienda.PRODUCTOS.length, 8);
+});
+
+await prueba("un producto nuevo no puede pisar a uno fijo", async () => {
+  const env = { CENTRAL: d1(), FOTOS_R2: r2() };
+  const g = await CV.guardarNuevo(env, { datos: { ...fichaVariantes, nombre: "Esparadrapo" } });
+  assert.equal(g.ok, true); assert.notEqual(g.id, "esparadrapo"); assert.match(g.id, /^esparadrapo-/);
+});
+
 console.log(`\n${n} pruebas pasaron`);

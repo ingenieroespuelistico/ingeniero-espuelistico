@@ -170,13 +170,17 @@
   const MAX_FOTOS = 12;
   const cacheFotos = {};
   const probar = (src) => new Promise((ok) => { const im = new Image(); im.onload = () => ok(src); im.onerror = () => ok(null); im.src = src; });
+  // Fotos subidas desde la app (catálogo en vivo): tienen prioridad sobre las de la carpeta fotos/
+  const fotosVivas = (id) => { const f = (window.FOTOS_VIVAS || {})[id]; return f && f.length ? f : null; };
   async function buscarFoto(id, n) {
+    if (fotosVivas(id)) return fotosVivas(id)[n - 1] || null;
     if (window.FOTOS) return (window.FOTOS[id] || [])[n - 1] || null;
     for (const e of EXTENSIONES) { const r = await probar(`fotos/${id}/${n}.${e}`); if (r) return r; }
     return null;
   }
   async function fotosDe(id) {
     if (cacheFotos[id]) return cacheFotos[id];
+    if (fotosVivas(id)) return (cacheFotos[id] = fotosVivas(id));
     // Lista generada al publicar (js/fotos-lista.js): no hay que probar fotos que no existen
     if (window.FOTOS) return (cacheFotos[id] = window.FOTOS[id] || []);
     const lista = [];
@@ -220,7 +224,7 @@
           <p class="producto__precio">${precioDesde(p)}</p>
           ${conDureza(p) ? `<p class="producto__chip">Dureza ${FICHAS[p.id].dureza.toLowerCase()}</p>` : ""}
           <button class="producto__abrir" type="button" aria-label="Ver detalles de ${p.nombre}">Ver y comprar</button>
-          <a class="producto__enlace" href="/productos/${slugProducto(p)}">Ficha completa del producto</a>
+          ${p.dinamico ? "" : `<a class="producto__enlace" href="/productos/${slugProducto(p)}">Ficha completa del producto</a>`}
         </div>
       </article>`;
   }
