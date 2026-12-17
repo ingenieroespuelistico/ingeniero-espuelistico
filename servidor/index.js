@@ -27,6 +27,8 @@ import { enviarConfirmacion, correoValido } from "./correo.js";
 import { crearPQR, consultarPQR } from "./pqr.js";
 import { atenderWhatsApp, diagnosticoWhatsApp, conectarAgente, modoAgente, ConversacionWA, agendaEnOrden, central } from "./agente.js";
 import { notificar, desdeTelegram } from "./notificaciones.js";
+import { conectarCatalogo, catalogoVivo, fichaProducto, buscarProductos, registrarContacto } from "./catalogo-vivo.js";
+import { FOTOS } from "./fotos.generado.js";
 import { sistecreditoListo, ambienteSTC, esPrueba, iniciarPago, consultarTransaccion, estadoDe, estadoTienda, idValido, probarSistecredito, simulacion, pedidoDeFactura, noExiste } from "./sistecredito.js";
 
 const VERSION = "2026-12-15.1";
@@ -35,7 +37,9 @@ const C = Tienda.Calculo;
 // Agente de WhatsApp: la "memoria" de cada chat (Durable Object) se exporta aquí y usa las mismas
 // funciones de la tienda para cotizar (precios, Interrapidísimo, DHL) y para avisar por Telegram.
 export { ConversacionWA };
-conectarAgente({ Tienda, fleteColombia, fleteDHL, tasaDolar, telegram, horariosLlamada, reservarLlamada, moverLlamada, cancelarLlamada, leerCliente, leerPedido, ETAPAS });
+// Catálogo en vivo (existencias y CRM en D1). Si la base no existe o falla, Talía usa el catálogo fijo.
+conectarCatalogo({ Tienda, FOTOS });
+conectarAgente({ Tienda, catalogoVivo, fichaProducto, buscarProductos, registrarContacto, fleteColombia, fleteDHL, tasaDolar, telegram, horariosLlamada, reservarLlamada, moverLlamada, cancelarLlamada, leerCliente, leerPedido, ETAPAS });
 
 const CABECERAS = {
   "Content-Type": "application/json; charset=utf-8",

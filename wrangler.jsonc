@@ -26,6 +26,10 @@
   },
   // Base de pedidos y clientes (espacio KV "ie_pedidos")
   "kv_namespaces": [{ "binding": "PEDIDOS", "id": "f0afa9fa377c4c6fae242f1f57aac709" }],
+  // Catálogo en vivo: existencias, estado de productos y contactos (CRM). Base D1 "ie-central".
+  // Sin "database_id": Cloudflare la crea sola al publicar y la enlaza (aprovisionamiento automático).
+  // Si la publicación fallara por esto, créela en Cloudflare → D1 con el nombre ie-central y pegue aquí su id.
+  "d1_databases": [{ "binding": "CENTRAL", "database_name": "ie-central" }],
   // Agente de WhatsApp: una "memoria" por conversación (Durable Object). Cloudflare la crea sola al publicar.
   "durable_objects": { "bindings": [{ "name": "CONVERSACIONES_WA", "class_name": "ConversacionWA" }] },
   "migrations": [{ "tag": "v1-agente-whatsapp", "new_sqlite_classes": ["ConversacionWA"] }],
