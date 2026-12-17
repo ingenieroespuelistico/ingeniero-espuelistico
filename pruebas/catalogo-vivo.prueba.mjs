@@ -71,6 +71,18 @@ await prueba("conteo por medida: stock total, modo contado y luego bajo pedido a
   assert.deepEqual(movs.map((m) => [m.delta, m.queda, m.motivo]), [[30, 30, "conteo"], [5, 5, "conteo"], [-25, 5, "venta"], [-5, 0, "venta"], [-5, 0, "conteo"]]);
 });
 
+await prueba("avisa por Telegram solo al cruzar el umbral de stock bajo", async () => {
+  const env = { CENTRAL: d1() }, avisos = [];
+  CV.conectarCatalogo({ telegram: async (_e, m) => { avisos.push(m); } });
+  await CV.moverStock(env, { producto: "patapioja", opcion: "negra", cantidad: 30, motivo: "conteo", umbral: 12 });
+  await CV.moverStock(env, { producto: "patapioja", opcion: "negra", cantidad: -10, motivo: "venta" });
+  assert.equal(avisos.length, 0);
+  assert.equal((await CV.moverStock(env, { producto: "patapioja", opcion: "negra", cantidad: -10, motivo: "venta" })).avisado, true);
+  await CV.moverStock(env, { producto: "patapioja", opcion: "negra", cantidad: -5, motivo: "venta" });
+  assert.equal(avisos.length, 1); assert.match(avisos[0], /Patapioja sintética \(Negra\)\. Quedan 10/);
+  CV.conectarCatalogo({ telegram: null });
+});
+
 await prueba("valida producto, opción, motivo y cantidad", async () => {
   const env = { CENTRAL: d1() };
   assert.equal((await CV.moverStock(env, { producto: "nada", cantidad: 1 })).ok, false);
@@ -93,6 +105,22 @@ await prueba("producto oculto no se ofrece; publicado vuelve; días de encargo",
   const c = (await CV.catalogoVivo(env)).find((p) => p.id === "cera");
   assert.equal(c.modo, "bajo_pedido"); assert.equal(c.encargoDias, 4);
   assert.equal((await CV.cambiarEstado(env, { producto: "cera", estado: "borrado" })).ok, false);
+});
+
+await prueba("la tienda solo ve oculto, disponible o por encargo (sin cantidades)", async () => {
+  const env = { CENTRAL: d1() };
+  await CV.moverStock(env, { producto: "acrilica", opcion: "40", cantidad: 7, motivo: "conteo" });
+  await CV.moverStock(env, { producto: "esparadrapo", opcion: "1", cantidad: 0, motivo: "conteo" });
+  await CV.cambiarEstado(env, { producto: "esparadrapo", estado: "publicado", encargoDias: 5 });
+  await CV.cambiarEstado(env, { producto: "cera", estado: "oculto" });
+  const d = Object.fromEntries((await CV.estadoPublico(env)).productos.map((x) => [x.id, x]));
+  assert.deepEqual(d.acrilica, { id: "acrilica", modo: "disponible", encargoDias: null });
+  assert.deepEqual(d.esparadrapo, { id: "esparadrapo", modo: "encargo", encargoDias: 5 });
+  assert.deepEqual(d.cera, { id: "cera", estado: "oculto" });
+  assert.deepEqual(d.patapioja, { id: "patapioja" });
+  assert.ok(!JSON.stringify(d).includes("stock"));
+  CV._reiniciar();
+  assert.deepEqual((await CV.estadoPublico({})).productos.find((x) => x.id === "acrilica"), { id: "acrilica" });
 });
 
 await prueba("buscar por texto sin tildes", async () => {

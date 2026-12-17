@@ -27,7 +27,7 @@ import { enviarConfirmacion, correoValido } from "./correo.js";
 import { crearPQR, consultarPQR } from "./pqr.js";
 import { atenderWhatsApp, diagnosticoWhatsApp, conectarAgente, modoAgente, ConversacionWA, agendaEnOrden, central } from "./agente.js";
 import { notificar, desdeTelegram } from "./notificaciones.js";
-import { conectarCatalogo, catalogoVivo, fichaProducto, buscarProductos, registrarContacto } from "./catalogo-vivo.js";
+import { conectarCatalogo, estadoPublico, catalogoVivo, fichaProducto, buscarProductos, registrarContacto } from "./catalogo-vivo.js";
 import { FOTOS } from "./fotos.generado.js";
 import { sistecreditoListo, ambienteSTC, esPrueba, iniciarPago, consultarTransaccion, estadoDe, estadoTienda, idValido, probarSistecredito, simulacion, pedidoDeFactura, noExiste } from "./sistecredito.js";
 
@@ -38,7 +38,7 @@ const C = Tienda.Calculo;
 // funciones de la tienda para cotizar (precios, Interrapidísimo, DHL) y para avisar por Telegram.
 export { ConversacionWA };
 // Catálogo en vivo (existencias y CRM en D1). Si la base no existe o falla, Talía usa el catálogo fijo.
-conectarCatalogo({ Tienda, FOTOS });
+conectarCatalogo({ Tienda, FOTOS, telegram });
 conectarAgente({ Tienda, catalogoVivo, fichaProducto, buscarProductos, registrarContacto, fleteColombia, fleteDHL, tasaDolar, telegram, horariosLlamada, reservarLlamada, moverLlamada, cancelarLlamada, leerCliente, leerPedido, ETAPAS });
 conectarAgente({ tasasDelDia }); // tasas de todas las monedas para que el agente dé precios en la moneda del cliente
 
@@ -82,6 +82,8 @@ export default {
     const ruta = url.pathname;
     try {
       if (ruta === "/api/salud") return salud(url, env);
+      // Disponibilidad de cada producto para la tienda (oculto, disponible o por encargo; sin cantidades)
+      if (ruta === "/api/catalogo" && request.method === "GET") return new Response(JSON.stringify(await estadoPublico(env)), { headers: { ...CABECERAS, "Cache-Control": "public, max-age=60" } });
       if (ruta === "/api/whatsapp") return await atenderWhatsApp(request, env);
       if (ruta === "/api/whatsapp/diagnostico") return await diagnosticoWhatsApp(request, env);
       if (ruta === "/api/mp-webhook") return await webhookMercadoPago(request, url, env, ctx);
