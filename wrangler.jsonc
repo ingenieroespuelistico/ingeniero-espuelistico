@@ -22,7 +22,7 @@
     "binding": "ASSETS",
     // Solo /api/... (y los videos y audios, para que el iPhone pueda adelantarlos) pasan por el servidor;
     // todo lo demás se sirve directo (gratis e ilimitado)
-    "run_worker_first": ["/api/*", "/fotos/taller/*", "/resenas/*"]
+    "run_worker_first": ["/api/*", "/fotos/taller/*", "/fotos/p/*", "/resenas/*"]
   },
   // Base de pedidos y clientes (espacio KV "ie_pedidos")
   "kv_namespaces": [{ "binding": "PEDIDOS", "id": "f0afa9fa377c4c6fae242f1f57aac709" }],
@@ -30,6 +30,8 @@
   // Sin "database_id": Cloudflare la crea sola al publicar y la enlaza (aprovisionamiento automático).
   // Si la publicación fallara por esto, créela en Cloudflare → D1 con el nombre ie-central y pegue aquí su id.
   "d1_databases": [{ "binding": "CENTRAL", "database_name": "ie-central" }],
+  // Fotos de productos subidas desde la app (bucket R2 "ie-fotos", también se crea solo al publicar)
+  "r2_buckets": [{ "binding": "FOTOS_R2", "bucket_name": "ie-fotos" }],
   // Agente de WhatsApp: una "memoria" por conversación (Durable Object). Cloudflare la crea sola al publicar.
   "durable_objects": { "bindings": [{ "name": "CONVERSACIONES_WA", "class_name": "ConversacionWA" }] },
   "migrations": [{ "tag": "v1-agente-whatsapp", "new_sqlite_classes": ["ConversacionWA"] }],

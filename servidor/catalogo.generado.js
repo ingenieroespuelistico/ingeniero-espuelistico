@@ -344,6 +344,7 @@ const TASAS_RESPALDO = {
 // ----- No edites de aquí para abajo: pasa los precios a cada producto del catálogo -----
 (() => {
   for (const p of window.CATALOGO || []) {
+    if (p.dinamico) continue; // productos creados en la app de pedidos: ya traen sus precios
     const v = PRECIOS[p.id];
     if (v === undefined) { p.sinPrecio = true; console.warn(`precios.js: falta el precio de "${p.id}"`); continue; }
     if (p.tipo === "espuela") p.precios = v;

@@ -27,7 +27,7 @@ import { enviarConfirmacion, correoValido } from "./correo.js";
 import { crearPQR, consultarPQR } from "./pqr.js";
 import { atenderWhatsApp, diagnosticoWhatsApp, conectarAgente, modoAgente, ConversacionWA, agendaEnOrden, central } from "./agente.js";
 import { notificar, desdeTelegram } from "./notificaciones.js";
-import { conectarCatalogo, estadoPublico, catalogoVivo, fichaProducto, buscarProductos, registrarContacto } from "./catalogo-vivo.js";
+import { conectarCatalogo, estadoPublico, actualizarProductos, servirFoto, scriptTienda, catalogoVivo, fichaProducto, buscarProductos, registrarContacto } from "./catalogo-vivo.js";
 import { FOTOS } from "./fotos.generado.js";
 import { sistecreditoListo, ambienteSTC, esPrueba, iniciarPago, consultarTransaccion, estadoDe, estadoTienda, idValido, probarSistecredito, simulacion, pedidoDeFactura, noExiste } from "./sistecredito.js";
 
@@ -82,6 +82,11 @@ export default {
     const ruta = url.pathname;
     try {
       if (ruta === "/api/salud") return salud(url, env);
+      // Fotos subidas desde la app (R2)
+      if (ruta.startsWith("/fotos/p/") && request.method === "GET") return await servirFoto(env, ruta);
+      // Productos publicados desde la app: se suman al catálogo antes de cotizar, cobrar o responder por WhatsApp
+      if (ruta.startsWith("/api/")) await actualizarProductos(env);
+      if (ruta === "/api/catalogo/productos.js" && request.method === "GET") return await scriptTienda(env);
       // Disponibilidad de cada producto para la tienda (oculto, disponible o por encargo; sin cantidades)
       if (ruta === "/api/catalogo" && request.method === "GET") return new Response(JSON.stringify(await estadoPublico(env)), { headers: { ...CABECERAS, "Cache-Control": "public, max-age=60" } });
       if (ruta === "/api/whatsapp") return await atenderWhatsApp(request, env);

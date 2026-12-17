@@ -68,9 +68,9 @@
   addEventListener("hashchange", () => { if (!$("#app").hidden) pintar(); });
   function pintar() {
     const { k, v } = ruta();
-    const seccion = { pedido: "pedidos", cliente: "clientes", pqrs: "hoy", pqr: "hoy", stock: "hoy", producto: "hoy" }[k] || k;
+    const seccion = { pedido: "pedidos", cliente: "clientes", pqrs: "hoy", pqr: "hoy", stock: "hoy", producto: "hoy", nuevos: "hoy", editar: "hoy" }[k] || k;
     $$(".menu a").forEach((a) => { if (a.dataset.seccion === seccion) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
-    const vistas = { hoy: vistaHoy, pedidos: vistaPedidos, pedido: () => vistaPedido(v), clientes: vistaClientes, cliente: () => vistaCliente(v), nuevo: vistaNuevo, pqrs: vistaPQRs, pqr: () => vistaPQR(v), stock: vistaStock, producto: () => vistaProducto(v) };
+    const vistas = { hoy: vistaHoy, pedidos: vistaPedidos, pedido: () => vistaPedido(v), clientes: vistaClientes, cliente: () => vistaCliente(v), nuevo: vistaNuevo, pqrs: vistaPQRs, pqr: () => vistaPQR(v), stock: vistaStock, producto: () => vistaProducto(v), nuevos: vistaNuevos, editar: () => vistaEditar(v) };
     (vistas[k] || vistaHoy)();
     scrollTo(0, 0);
   }
@@ -530,6 +530,7 @@
         <p class="item__dato">Cargue cuántas hay de cada medida o color. Talía y la tienda lo ven en menos de un minuto. Si llega a cero, Talía ofrece hacerlo por encargo. Un producto sin conteo se comporta como siempre.</p>
         ${bajos ? `<p class="item__dato"><b>${bajos} ${bajos === 1 ? "producto está" : "productos están"} con stock bajo.</b></p>` : ""}
       </section>
+      <div class="acciones"><a class="btn btn--azul btn--ancho" href="#editar=nuevo">➕ Crear producto nuevo</a><a class="btn btn--borde btn--ancho" href="#nuevos">Productos creados en la app (borradores y publicados)</a></div>
       <div class="lista">${catalogo.map((p) => `<a class="item" href="#producto=${encodeURIComponent(p.id)}">
         <span><span class="item__nombre">${esc(p.nombre)}</span><br><span class="item__dato">${p.opciones.length ? p.opciones.map((o) => `${esc(o.id)}: ${o.stock == null ? "—" : o.stock}`).join(" · ") : ""}</span></span>
         <span>${estadoStock(p)}</span></a>`).join("")}</div>
@@ -573,8 +574,11 @@
           <button class="btn btn--azul btn--ancho" type="submit">Guardar existencias</button>
         </form>
       </section>
+      <section class="tarjeta"><h2>Fotos</h2><div id="fotos-producto"><p class="vacio">Cargando…</p></div></section>
+      ${p.id && (catalogo.find((x) => x.id === p.id) || {}).dinamico ? `<a class="btn btn--borde btn--ancho" href="#editar=${encodeURIComponent(p.id)}">Editar ficha y precios</a>` : ""}
       <section class="tarjeta"><h2>Movimientos</h2><div id="movimientos"><p class="vacio">Cargando…</p></div></section>
       <a class="btn btn--borde btn--ancho" href="#stock">← Todos los productos</a>`);
+    pintarFotos(p.id, $("#fotos-producto"));
     $("#guardar-estado").onclick = async () => {
       try { await enviar("catalogo/estado", { producto: p.id, estado: $("#visible").checked ? "publicado" : "oculto", encargoDias: $("#encargo").value }); aviso("Guardado"); await cargarCatalogo(); vistaProducto(p.id); } catch (e) { aviso(e.message, 4000); }
     };
@@ -591,6 +595,153 @@
       try { const r = await enviar("catalogo/stock", cuerpo); aviso(`Listo: quedan ${r.queda}`); await cargarCatalogo(); vistaProducto(p.id); } catch (err) { aviso(err.message, 4000); b.disabled = false; }
     });
     pintarMovimientos(p.id);
+  }
+
+  /* ---------- Fotos de un producto (se suben a R2, reducidas en el celular) ---------- */
+  function reducir(archivo, max = 1600) {
+    return new Promise((ok, mal) => {
+      const img = new Image(), url = URL.createObjectURL(archivo);
+      img.onload = () => {
+        const k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+        const c = document.createElement("canvas"); c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+        c.getContext("2d").drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url);
+        // WebP si el celular lo sabe hacer; si no, JPG
+        c.toBlob((b) => (b && b.type === "image/webp" ? ok(b) : c.toBlob((j) => (j ? ok(j) : mal(new Error("No se pudo preparar la foto"))), "image/jpeg", 0.85)), "image/webp", 0.85);
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); mal(new Error("Ese archivo no es una foto que se pueda abrir")); };
+      img.src = url;
+    });
+  }
+  async function pintarFotos(id, caja) {
+    if (!caja) return;
+    let fotos = [];
+    try { fotos = (await api(`catalogo/nuevo?id=${encodeURIComponent(id)}`)).fotos || []; } catch (e) { caja.innerHTML = `<p class="vacio">${esc(e.message)}</p>`; return; }
+    caja.innerHTML = `
+      ${fotos.length ? `<div class="kpis">${fotos.map((f, i) => `<div class="tarjeta" style="padding:6px;gap:6px">
+        <img src="${esc(f.url)}" alt="" style="width:100%;aspect-ratio:1;object-fit:cover;border-radius:10px">
+        <div class="acciones">${i ? `<button class="btn btn--borde btn--chico" data-subir="${f.id}">⬆ Primero</button>` : `<span class="etiqueta marca-ok">Principal</span>`}<button class="btn btn--borde btn--chico" data-borrar="${f.id}">Borrar</button></div></div>`).join("")}</div>`
+        : `<p class="vacio">Sin fotos subidas desde la app${(catalogo || []).some((x) => x.id === id && !x.dinamico) ? " (la tienda usa las de siempre)" : ""}.</p>`}
+      <label class="btn btn--azul btn--ancho">📷 Agregar fotos<input type="file" accept="image/*" multiple hidden id="subir-fotos"></label>
+      <p class="item__dato" id="estado-fotos"></p>`;
+    $$("[data-borrar]", caja).forEach((b) => b.onclick = async () => {
+      if (!confirm("¿Borrar esta foto?")) return;
+      try { await enviar("catalogo/foto-borrar", { id: Number(b.dataset.borrar) }); pintarFotos(id, caja); } catch (e) { aviso(e.message, 4000); }
+    });
+    $$("[data-subir]", caja).forEach((b) => b.onclick = async () => {
+      const ids = [Number(b.dataset.subir), ...fotos.map((f) => f.id).filter((x) => x !== Number(b.dataset.subir))];
+      try { await enviar("catalogo/foto-orden", { producto: id, ids }); pintarFotos(id, caja); } catch (e) { aviso(e.message, 4000); }
+    });
+    $("#subir-fotos", caja).onchange = async (e) => {
+      const archivos = [...e.target.files]; let hechas = 0;
+      for (const a of archivos) {
+        $("#estado-fotos", caja).textContent = `Subiendo ${hechas + 1} de ${archivos.length}…`;
+        try {
+          const b = await reducir(a);
+          const r = await fetch(`/api/admin/catalogo/foto?producto=${encodeURIComponent(id)}`, { method: "POST", credentials: "same-origin", headers: { "Content-Type": b.type }, body: b });
+          const d = await r.json().catch(() => ({}));
+          if (!r.ok || !d.ok) throw new Error(d.error || `Error ${r.status}`);
+          hechas++;
+        } catch (err) { aviso(err.message, 5000); }
+      }
+      aviso(`${hechas} ${hechas === 1 ? "foto subida" : "fotos subidas"}`);
+      catalogo = null; pintarFotos(id, caja);
+    };
+  }
+
+  /* ---------- Productos creados en la app ---------- */
+  let metaNuevos = null;
+  const ESTADO_NUEVO = { borrador: `<span class="etiqueta">Borrador</span>`, publicado: `<span class="etiqueta marca-ok">Publicado</span>`, oculto: `<span class="etiqueta marca-falta">Oculto</span>` };
+  async function vistaNuevos() {
+    titulo("Productos nuevos");
+    vista(`<p class="vacio">Cargando…</p>`);
+    let d; try { d = await api("catalogo/nuevos"); metaNuevos = d; } catch (e) { vista(`<p class="vacio">${esc(e.message)}</p>`); return; }
+    vista(`
+      <a class="btn btn--azul btn--ancho" href="#editar=nuevo">➕ Crear producto nuevo</a>
+      ${d.productos.length ? `<div class="lista">${d.productos.map((p) => `<a class="item" href="#editar=${encodeURIComponent(p.id)}">
+        <span><span class="item__nombre">${esc(p.datos.nombre)}</span><br><span class="item__dato">${esc(d.tipos[p.datos.tipo] || p.datos.tipo)}${p.foto ? "" : " · sin fotos"}</span></span>
+        <span>${ESTADO_NUEVO[p.estado] || esc(p.estado)}</span></a>`).join("")}</div>` : `<p class="vacio">Todavía no ha creado productos desde la app.</p>`}
+      <a class="btn btn--borde btn--ancho" href="#stock">← Stock</a>`);
+  }
+  function filaOpcion(tipo, v = {}) {
+    const precio = tipo === "unidad-docena"
+      ? `<label>Precio por ${"unidad"}<input data-k="unidad" type="number" inputmode="numeric" min="100" value="${v.unidad ?? ""}"></label><label>Precio por docena<input data-k="docena" type="number" inputmode="numeric" min="100" value="${v.docena ?? ""}"></label>`
+      : `<label>Precio (pesos)<input data-k="precio" type="number" inputmode="numeric" min="100" value="${v.precio ?? ""}"></label>`;
+    return `<div class="tarjeta opcion" style="gap:8px"><label>Nombre de la opción<input data-k="nombre" value="${esc(v.nombre || "")}" placeholder="Ej: Frasco 100 ml"></label>
+      <div class="acciones"><label>Peso (gramos)<input data-k="peso" type="number" inputmode="decimal" min="1" value="${v.peso ?? ""}"></label>${precio}</div>
+      <input data-k="id" type="hidden" value="${esc(v.id || "")}"><button type="button" class="btn btn--borde btn--chico" data-quitar>Quitar opción</button></div>`;
+  }
+  async function vistaEditar(id) {
+    const nuevo = id === "nuevo";
+    titulo(nuevo ? "Crear producto" : "Editar producto");
+    vista(`<p class="vacio">Cargando…</p>`);
+    let p = null, estado = "borrador";
+    try {
+      if (!metaNuevos) metaNuevos = await api("catalogo/nuevos");
+      if (!nuevo) { const r = await api(`catalogo/nuevo?id=${encodeURIComponent(id)}`); if (!r.producto) { vista(`<p class="vacio">Este producto es de los fijos: sus precios se cambian en el archivo de precios.</p>`); return; } p = r.producto.datos; estado = r.producto.estado; }
+    } catch (e) { vista(`<p class="vacio">${esc(e.message)}</p>`); return; }
+    const M = metaNuevos, d = p || { tipo: "variantes", variantes: [{}] };
+    vista(`
+      ${nuevo ? "" : `<section class="tarjeta"><div class="cabeza"><h2>${esc(d.nombre)}</h2><small>${ESTADO_NUEVO[estado]}</small></div></section>`}
+      <form class="tarjeta" id="form-producto">
+        <label>Nombre<input name="nombre" required maxlength="80" value="${esc(d.nombre || "")}" placeholder="Ej: Espuela roja reforzada"></label>
+        <label>Tipo de precio<select name="tipo" ${nuevo ? "" : "disabled"}>${Object.entries(M.tipos).map(([k, t]) => `<option value="${k}" ${d.tipo === k ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label>
+        <label>Detalle corto (debajo del nombre)<input name="detalle" maxlength="120" value="${esc(d.detalle || "")}"></label>
+        <label>Descripción<textarea name="descripcion" rows="4" maxlength="1500">${esc(d.descripcion || "")}</textarea></label>
+        <div id="campos-tipo"></div>
+        <button class="btn btn--azul btn--ancho" type="submit">${nuevo ? "Crear borrador" : "Guardar cambios"}</button>
+      </form>
+      ${nuevo ? `<p class="vacio">Después de crear el borrador podrá subir las fotos y publicarlo.</p>` : `
+      <section class="tarjeta"><h2>Fotos</h2><div id="fotos-producto"></div></section>
+      <section class="tarjeta"><h2>Publicación</h2>
+        <p class="item__dato">Al publicar, el producto aparece en la tienda y Talía lo ofrece en menos de un minuto. Necesita al menos una foto.</p>
+        <div class="acciones">
+          ${estado !== "publicado" ? `<button class="btn btn--verde btn--ancho" data-estado="publicado">Publicar</button>` : `<button class="btn btn--borde" data-estado="oculto">Ocultar</button><a class="btn btn--borde" href="#producto=${encodeURIComponent(id)}">Stock</a>`}
+          ${estado === "oculto" ? `<button class="btn btn--borde btn--ancho" data-estado="borrador">Pasar a borrador</button>` : ""}
+        </div></section>`}
+      <a class="btn btn--borde btn--ancho" href="#nuevos">← Productos nuevos</a>`);
+    const f = $("#form-producto");
+    const pintarCampos = () => {
+      const tipo = f.tipo.value, c = $("#campos-tipo");
+      if (tipo === "espuela") {
+        c.innerHTML = `<div class="tarjeta" style="gap:8px">
+          <label>Medidas en líneas, separadas por coma (válidas: ${M.medidas.join(", ")})<input name="medidas" value="${esc((d.medidas || []).join(", "))}" placeholder="35, 38, 40, 42"></label>
+          <div class="acciones"><label>Peso por par (gramos)<input name="pesoPar" type="number" inputmode="decimal" step="0.1" value="${d.pesoPar ?? ""}"></label><label>Color<input name="color" type="color" value="${esc(d.color || "#F2B705")}"></label></div>
+          <label>Dureza (opcional)<input name="dureza" value="${esc(d.dureza && d.dureza !== "—" ? d.dureza : "")}" placeholder="Ej: Extrema"></label>
+          <p class="item__dato">Precio por par en bolsa, según el total de pares del pedido:</p>
+          <div class="acciones">${M.niveles.map((n) => `<label>${esc(n.nombre)} (${n.desde}+)<input name="precio_${n.id}" type="number" inputmode="numeric" min="100" value="${(d.precios || {})[n.id] ?? ""}"></label>`).join("")}</div></div>`;
+      } else {
+        c.innerHTML = `${tipo === "variantes" ? `<label>Cómo se llaman las opciones<input name="etiquetaVariante" value="${esc(d.etiquetaVariante || "")}" placeholder="Ej: Tamaño, Ancho, Color"></label>`
+          : `<label>Se vende por<select name="unidad"><option value="par" ${d.unidad !== "barra" ? "selected" : ""}>Par</option><option value="barra" ${d.unidad === "barra" ? "selected" : ""}>Barra</option></select></label>`}
+          <div id="opciones">${(d.tipo === tipo && d.variantes && d.variantes.length ? d.variantes : [{}]).map((v) => filaOpcion(tipo, v)).join("")}</div>
+          <button type="button" class="btn btn--borde btn--ancho" id="agregar-opcion">+ Agregar opción</button>`;
+        $("#agregar-opcion").onclick = () => $("#opciones").insertAdjacentHTML("beforeend", filaOpcion(tipo));
+        $("#opciones").onclick = (e) => { if (e.target.matches("[data-quitar]") && $$(".opcion").length > 1) e.target.closest(".opcion").remove(); };
+      }
+    };
+    f.tipo.onchange = pintarCampos; pintarCampos();
+    f.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const tipo = f.tipo.value, datos = { nombre: f.nombre.value, tipo, detalle: f.detalle.value, descripcion: f.descripcion.value };
+      if (tipo === "espuela") {
+        Object.assign(datos, { medidas: f.medidas.value, pesoPar: Number(f.pesoPar.value), color: f.color.value, dureza: f.dureza.value, precios: Object.fromEntries(M.niveles.map((n) => [n.id, Number(f["precio_" + n.id].value)])) });
+      } else {
+        if (tipo === "variantes") datos.etiquetaVariante = f.etiquetaVariante.value; else datos.unidad = f.unidad.value;
+        datos.variantes = $$(".opcion").map((o) => Object.fromEntries($$("[data-k]", o).map((i) => [i.dataset.k, i.type === "number" ? Number(i.value) : i.value])));
+      }
+      const b = $("button[type=submit]", f); b.disabled = true;
+      try {
+        const r = await enviar("catalogo/nuevo", { id: nuevo ? undefined : id, datos });
+        aviso(nuevo ? "Borrador creado. Ahora suba las fotos." : "Guardado", 3500); catalogo = null; metaNuevos = null;
+        if (nuevo) location.hash = `#editar=${encodeURIComponent(r.id)}`; else vistaEditar(id);
+      } catch (err) { aviso(err.message, 6000); b.disabled = false; }
+    });
+    if (!nuevo) {
+      pintarFotos(id, $("#fotos-producto"));
+      $$("[data-estado]").forEach((b) => b.onclick = async () => {
+        try { await enviar("catalogo/publicar", { id, estado: b.dataset.estado }); aviso(b.dataset.estado === "publicado" ? "¡Publicado! Ya está en la tienda y Talía lo conoce." : "Listo", 4000); catalogo = null; metaNuevos = null; vistaEditar(id); }
+        catch (err) { aviso(err.message, 6000); }
+      });
+    }
   }
 
   /* ---------- Nuevo pedido (ventas por WhatsApp, en persona, etc.) ---------- */
