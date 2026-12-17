@@ -20,6 +20,10 @@ Cloudflare (Worker con archivos estáticos, ver `wrangler.jsonc`) publica la car
 - Encendido: variable `AGENTE_ACTIVO` en Cloudflare (`no` / `prueba` / `si`). Ver el encabezado de `servidor/agente.js`.
 - Nombre de la asistente: variable `AGENTE_NOMBRE` (si no está, "Talía"). Se presenta como IA en la primera respuesta de cada chat.
 - Llamadas: el agente agenda con la misma agenda de la página (Google Calendar, `GOOGLE_CUENTA_SERVICIO`). Sin agenda activa, le manda la solicitud a Alexander por Telegram.
+- Horario de llamadas (página y agente): `AGENDA` en `sitio/js/datos.js` (hoy de 9:00 a. m. a 8:00 p. m.). El agente ofrece los horarios libres en orden y seguidos.
+- Si Alexander escribe en un chat, o el agente se lo pasa, el agente calla 48 horas (`AGENTE_HORAS_HUMANO` para cambiarlo).
+- Habla el idioma del cliente y lo recuerda; ve las fotos que manda el cliente y las compara con el catálogo; da precios en la moneda del cliente con la tasa del día × 1,05 (`AGENTE_FACTOR_INTERNACIONAL` para cambiarlo).
+- Seguimiento para recuperar ventas: `AGENTE_SEGUIMIENTO` = `si` (apagado por defecto). Un solo mensaje, dentro de las 24 h que permite WhatsApp, entre 9 a. m. y 8 p. m., máximo uno por semana por chat.
 - Pruebas sin internet: `node servidor/generar-catalogo.mjs && node pruebas/agente.prueba.mjs`.
 - **Nunca** subir chats de clientes a este repositorio: es público.
 
