@@ -22,7 +22,7 @@ globalThis.fetch = async (url, op = {}) => {
   if (url.startsWith("https://fcm.googleapis.com/")) return new Response(null, { status: url.includes("vencido") ? 410 : 201 });
   if (url.startsWith("https://zernio.com/api/v1/inbox/conversations/") && metodo === "GET") return J({ messages: [...historial].reverse(), pagination: { hasMore: false } });
   if (url.startsWith("https://zernio.com/api/v1/inbox/conversations/") && metodo === "POST") return J({ success: true, data: { messageId: "wamid.AG" + (++nEnv), conversationId: "conv1" } });
-  if (url.startsWith("https://api.anthropic.com/")) { const r = guion.shift(); return r ? (r.estado ? J(r.cuerpo, r.estado) : J(r)) : J({ error: "sin guion" }, 500); }
+  if (url.startsWith("https://api.anthropic.com/")) { const r = guion.shift(); if (typeof r === "function") return J(await r()); return r ? (r.estado ? J(r.cuerpo, r.estado) : J(r)) : J({ error: "sin guion" }, 500); }
   if (url.startsWith("https://api.telegram.org/")) {
     if (url.endsWith("/getMe")) return J({ ok: true, result: { username: "espuelas_avisos_bot" } });
     if (tgFalla) return J(tgFalla, 400);
@@ -34,6 +34,7 @@ globalThis.fetch = async (url, op = {}) => {
     { service: "ground_small", totalPrice: 15200, carrierDescription: "Interrapidísimo", serviceDescription: "Mensajería a domicilio", carrier: "interRapidisimo" },
     { service: "mensajeria_do", totalPrice: 11800, carrierDescription: "Interrapidísimo", serviceDescription: "Domicilio - Oficina", carrier: "interRapidisimo" }] });
   if (url.startsWith("https://open.er-api.com/")) return J({ rates: { COP: 4000 } });
+  if (url.startsWith("https://media.prueba/foto")) { const b = new Uint8Array(3000); b.set([0xff, 0xd8, 0xff, 0xe0]); return new Response(b, { headers: { "content-type": "image/jpeg" } }); }
   if (url.startsWith("https://media.prueba/")) return new Response(new Uint8Array(4000));
   if (url === "https://oauth2.googleapis.com/token") return J({ access_token: "g1", expires_in: 3600 });
   if (url === "https://www.googleapis.com/calendar/v3/freeBusy") return J({ calendars: { "cal@prueba": { busy: [...ocupadoGoogle, ...[...calendarioGoogle.values()].map((e) => ({ start: e.start, end: e.end }))] } } });
@@ -430,7 +431,7 @@ await prueba("Talía: se presenta como IA en el primer mensaje del chat (aunque 
   assert.match(alModelo()[0].system, /Te llamas Talía y eres la asistente virtual de Alexander \(una inteligencia artificial\)/);
   assert.match(alModelo()[0].messages[0].content, /Primera respuesta tuya en este chat: sí/);
   // Si el modelo olvida presentarse, el saludo (según la hora) y la presentación quedan en la primera línea
-  assert.equal(envios()[0].message, `${saludoSegunHora(Date.now())} mi amigo, le habla *Talía* 👩‍💼, la asistente virtual de Alexander (IA).\n\nLe manejamos 4 espuelas.`);
+  assert.equal(envios()[0].message, `${saludoSegunHora(Date.now())} mi amigo, le habla *Talía* 👩‍💼, la asistente virtual (IA) de mi jefe Alexander.\n\nLe manejamos 4 espuelas.`);
   assert.ok(!/🤖|con inteligencia artificial/.test(envios()[0].message));
   llamadas = [];
   historial.push({ id: "t2", direction: "outgoing", message: envios.length ? "Le habla Talía..." : "", sentVia: "api", sentAt: new Date(Date.now() - 30000).toISOString() },
@@ -448,13 +449,13 @@ await prueba("Talía: se presenta como IA en el primer mensaje del chat (aunque 
   await chat(env2).obj.alarm();
   assert.match(alModelo()[0].system, /Te llamas Luna/);
   assert.ok(!/Talía/.test(envios()[0].message), "si el modelo ya se presentó, no se repite");
-  assert.equal(envios()[0].message, "Buenas, le habla Luna (IA) 👩‍💼, la asistente virtual de Alexander.", "si olvidó el aviso de IA, se agrega junto al nombre");
+  assert.equal(envios()[0].message, "Buenas, le habla Luna (IA) 👩‍💼, la asistente virtual de mi jefe Alexander.", "si olvidó el aviso de IA, se agrega junto al nombre");
 });
 
 await prueba("llamada sin agenda en línea: pide día y hora y le manda la solicitud a Alexander por Telegram", async () => {
   const env = nuevoEnv();
   const h = await ejecutar("horarios_llamada", {}, env, { registro: [] });
-  assert.equal(h.agenda_activa, false); assert.match(h.horario_llamadas, /lunes a viernes de 8:00 a\. m\. a 3:00 p\. m\./);
+  assert.equal(h.agenda_activa, false); assert.match(h.horario_llamadas, /lunes a sábado de 9:00 a\. m\. a 8:00 p\. m\./);
   const reg = [];
   const a = await ejecutar("agendar_llamada", { nombre: "Pedro", preferencia: "mañana a las 10 a. m.", tema: "precio por mayor" }, env, { tel: TEL, paisNombre: "Colombia", registro: reg });
   assert.equal(a.ok, true); assert.equal(a.confirmada, false);
@@ -475,6 +476,10 @@ await prueba("llamada con Google Calendar: ofrece horarios libres, agenda y la p
   const instante = (x) => Date.UTC(...x.dia.split("-").map((n, i) => Number(n) - (i === 1 ? 1 : 0)), 5, 0) + x.minutos * 60000;
   assert.ok(h.horarios.every((x) => instante(x) >= bloqueadoHasta), "no ofrece horas ocupadas en el calendario");
   assert.ok(h.horarios.every((x) => typeof x.texto === "string" && x.texto.length > 5));
+  // Ordenados y seguidos: cada horario es el siguiente libre (no uno en la mañana y otro en la tarde)
+  assert.ok(h.horarios.every((x, i) => i === 0 || instante(x) > instante(h.horarios[i - 1])), "en orden");
+  assert.ok(instante(h.horarios[1]) - instante(h.horarios[0]) === 15 * 60000 || h.horarios[1].dia !== h.horarios[0].dia, "el segundo es el siguiente cuarto de hora");
+  assert.ok(h.horarios.every((x) => x.minutos >= 9 * 60 && x.minutos + 15 <= 20 * 60), "entre 9:00 a. m. y 8:00 p. m.");
   const ctxA = { tel: TEL, paisNombre: "Colombia", registro: [] };
   const a = await ejecutar("agendar_llamada", { nombre: "Pedro", dia: h.horarios[0].dia, minutos: h.horarios[0].minutos, tema: "quiere ser distribuidor" }, env, ctxA);
   assert.equal(a.ok, true); assert.equal(a.confirmada, true); assert.equal(ctxA.llamada, a.cuando);
@@ -551,7 +556,7 @@ await prueba("control de agenda: no puede decir que agendó sin agendar (corrige
   guion = [responder({ mensaje: "Perfecto, le agendé la llamada para hoy a las 3." }), responder({ mensaje: "Listo, quedó agendada la llamada." })];
   await webhook(env2, evento("message.received", { text: historial[0].message, sender: { phoneNumber: "+" + TEL }, sentAt: historial[0].sentAt }));
   await chat(env2).obj.alarm();
-  assert.match(envios()[0].message, /ya le pasé su solicitud de llamada a Alexander para que le confirme el día y la hora/);
+  assert.match(envios()[0].message, /ya le pasé su solicitud de llamada a mi jefe Alexander para que le confirme el día y la hora/);
   assert.match(telegrams()[0], /no quedó agendada automáticamente/);
 
   // 3) Ofrecer la llamada no es afirmar que se agendó
@@ -612,7 +617,7 @@ await prueba("no sabe: nunca dice que no vendemos; usa la frase de IA y le pasa 
   assert.ok(!niegaProducto("No manejamos descuentos, el precio es fijo."));
   assert.ok(!niegaProducto(NO_SE));
   assert.ok(!niegaProducto("Le manejamos 4 espuelas."));
-  assert.equal(NO_SE, "Soy IA y como no tengo esta información, enseguida le paso este chat a Alexander.");
+  assert.equal(NO_SE, "Soy IA y como no tengo esta información, enseguida le paso este caso a mi jefe Alexander para que él revise su solicitud.");
 
   // 1) Dice que no lo vendemos → se le devuelve; corrige con la frase → se envía y el chat pasa a Alexander
   const env = nuevoEnv({ SALUD_CLAVE: "c9" });
@@ -831,7 +836,18 @@ await prueba("herramientas: mínimo, regalo, colores, oficina, internacional y E
   const us = await ejecutar("cotizar_envio_internacional", { lineas: [{ producto: "acrilica", cantidad: 24, medida: 40 }], pais: "US" }, env);
   assert.equal(us.sin_envio, true);
   const usd = await ejecutar("cotizar_productos", { lineas: [{ producto: "acrilica", cantidad: 24, medida: 40 }] }, env, { pais: "PA" });
-  assert.equal(usd.subtotal_usd_aprox, 24);
+  // Cliente internacional: tasa del día (simulada: 4.000) × 1,05, redondeado a 2 decimales
+  assert.equal(usd.precio_internacional.USD.subtotal, 25.2);
+  assert.equal(usd.precio_internacional.factor, 1.05);
+  const cr = await ejecutar("cotizar_productos", { lineas: [{ producto: "acrilica", cantidad: 24, medida: 40 }] }, env, { pais: "CR" });
+  assert.equal(cr.precio_internacional.USD.subtotal, 25.2);
+  assert.equal(cr.precio_internacional.CRC.subtotal, 11360.66, "colones con la tasa de respaldo (la del día no trae CRC en la simulación)");
+  const conv = await ejecutar("convertir_moneda", { monto: 96000, de: "COP", a: "PEN" }, env, { pais: "PE", registro: [] });
+  assert.equal(conv.ok, true); assert.equal(conv.valor, Math.round(24 * 3.437 * 1.05 * 100) / 100);
+  const envioCRC = await ejecutar("convertir_moneda", { monto: 25, de: "USD", a: "CRC" }, env, { pais: "CR", registro: [] });
+  assert.equal(envioCRC.valor, Math.round(25 * 450.82 * 100) / 100, "el envío ya está en dólares: sin el ajuste");
+  const col = await ejecutar("cotizar_productos", { lineas: [{ producto: "acrilica", cantidad: 24, medida: 40 }] }, env, { pais: "CO" });
+  assert.equal(col.precio_internacional, undefined, "en Colombia, solo pesos");
 });
 
 await prueba("precios en bolsa y en caja, forro y preguntas frecuentes llegan al modelo", async () => {
@@ -1257,14 +1273,15 @@ await prueba("Notificaciones: se activan en la app de pedidos y cada aviso llega
   assert.equal((await app(env, "push")).dispositivos, 0);
 });
 
-await prueba("Talía lleva al cliente interesado a una llamada con Alexander y le entrega el cliente calificado", async () => {
+await prueba("Talía vende como asesora (opciones y fotos primero) y entrega a Alexander el cliente calificado cuando hace falta", async () => {
   const env = nuevoEnv({ ADMIN_CLAVE: "clave-app" });
   historial = yaConversando("cuanto vale la espuela negra?");
-  guion = [responder({ mensaje: "La negra reforzada le queda en *$4.000* el par. Esa es la información general; si de verdad le interesa, Alexander le da la asesoría personal por teléfono. ¿Le agendo una llamada?" })];
+  guion = [responder({ mensaje: "La negra reforzada le queda en *$4.000* el par. ¿En qué medida la necesita y cuántos pares?" })];
   await clienteEscribe(env);
   const sistema = alModelo()[0].system;
-  assert.match(sistema, /TU OBJETIVO: LLEVAR AL CLIENTE INTERESADO A UNA LLAMADA CON ALEXANDER/);
-  assert.match(sistema, /asesoría personal por teléfono/);
+  assert.match(sistema, /TU OBJETIVO: VENDER COMO UNA ASESORA DE CONFIANZA/);
+  assert.match(sistema, /¿En cuál de estas \[espuelas\] está interesado\?/);
+  assert.match(sistema, /Nunca la ofrezcas en el primer mensaje/);
   assert.match(sistema, /caliente[\s\S]*tibio[\s\S]*frio/);
   const herr = alModelo()[0].tools;
   const ag = herr.find((t) => t.name === "agendar_llamada");
@@ -1352,6 +1369,203 @@ await prueba("Talía recibe el día de la semana escrito (no lo calcula: un mart
 await prueba("país por número", async () => {
   assert.equal(paisPorNumero("+593 99 123 4567").iso, "EC"); assert.equal(paisPorNumero("+58 412 1234567").iso, "VE");
   assert.equal(paisPorNumero("+1 787 555 0000").iso, "PR"); assert.equal(paisPorNumero("+1 305 555 0000").iso, "");
+});
+
+
+/* ---------- dic 2026: Talía más humana (48 h, esperar, no repetir, idioma, jefe, fotos, monedas, seguimiento) ---------- */
+const { esperaPara, pareceIncompleto, esAcuse, seParece, jefe, detectarIdioma, horaSeguimiento, horasHumano } = await import("../servidor/agente.js");
+
+await prueba("48 h: si Alexander atendió el chat hace 30 horas, Talía no se mete; si fue hace 50, sí responde", async () => {
+  assert.equal(horasHumano({}), 48); assert.equal(horasHumano({ AGENTE_HORAS_HUMANO: "24" }), 24);
+  const env = nuevoEnv();
+  historial = [
+    { id: "h1", direction: "outgoing", message: "Listo don, ya le despacho", sentAt: new Date(Date.now() - 30 * 3600e3).toISOString(), metadata: { source: "whatsapp_business_app" } },
+    { id: "h2", direction: "incoming", message: "buenas, y la guía?", sentAt: new Date().toISOString() }];
+  await clienteEscribe(env);
+  assert.equal(envios().length, 0, "30 h después de Alexander: no responde");
+  assert.ok((await chat(env).st.get("humanoHasta")) > Date.now() + 47 * 3600e3, "queda en manos de Alexander 48 h");
+  reiniciar();
+  const env2 = nuevoEnv();
+  historial = [
+    { id: "h3", direction: "outgoing", message: "Listo don", sentAt: new Date(Date.now() - 50 * 3600e3).toISOString(), metadata: { source: "whatsapp_business_app" } },
+    { id: "h4", direction: "incoming", message: "buenas, quiero más espuelas", sentAt: new Date().toISOString() }];
+  guion = [responder({ mensaje: "Con gusto, ¿en cuál de estas está interesado?" })];
+  await clienteEscribe(env2);
+  assert.equal(envios().length, 1, "50 h después: Talía sí atiende");
+  // Si Alexander escribe desde el celular, calla 48 h
+  reiniciar();
+  const env3 = nuevoEnv();
+  await webhook(env3, evento("message.sent", { id: "m1", direction: "outgoing", text: "Hola don, ya lo atiendo", source: "whatsapp_business_app" }));
+  const hasta = await chat(env3).st.get("humanoHasta");
+  assert.ok(hasta > Date.now() + 47.9 * 3600e3 && hasta <= Date.now() + 48 * 3600e3);
+});
+
+await prueba("espera a que el cliente termine de escribir; si escribe mientras se arma la respuesta, la descarta", async () => {
+  assert.equal(esperaPara({ text: "cuánto vale la negra en 40?" }), 12000);
+  assert.equal(esperaPara({ text: "hola" }), 25000, "solo saludó: viene la pregunta detrás");
+  assert.equal(esperaPara({ text: "quiero saber el precio de" }), 25000);
+  assert.equal(esperaPara({ text: "", attachments: [{ type: "audio", payload: { voice: true } }] }), 25000);
+  assert.equal(esperaPara({ text: "", attachments: [{ type: "image", url: "https://x/a.jpg" }] }), 25000);
+  assert.ok(pareceIncompleto("buenas tardes")); assert.ok(!pareceIncompleto("me regala el precio de la blanca enteriza?"));
+  const env = nuevoEnv();
+  await webhook(env, evento("message.received", { text: "hola", sender: { phoneNumber: "+" + TEL } }));
+  assert.ok(chat(env).st._a.alarma >= Date.now() + 24000, "la alarma espera más con un saludo solo");
+  // El cliente manda otro mensaje mientras el modelo piensa → no se envía nada; se responde todo junto después
+  reiniciar();
+  const env2 = nuevoEnv();
+  historial = yaConversando("cuánto vale la negra?");
+  guion = [async () => {
+    await webhook(env2, evento("message.received", { text: "en 40", sender: { phoneNumber: "+" + TEL }, sentAt: new Date(Date.now() + 1000).toISOString() }));
+    return responder({ mensaje: "La negra reforzada vale $4.000 el par." });
+  }];
+  await clienteEscribe(env2);
+  assert.equal(envios().length, 0, "no pisa al cliente");
+  assert.ok(await chat(env2).st.get("pendiente"), "queda pendiente para responder todo junto");
+  const d = await (await env2.CONVERSACIONES_WA.get("__diagnostico__").fetch("https://agente/diag/leer")).json();
+  assert.match(d[0].decision, /descartada: el cliente siguió escribiendo/);
+});
+
+await prueba("no repite: un 'ok' o un emoji después de confirmar la llamada no se responde; y no reenvía el mismo mensaje", async () => {
+  assert.ok(esAcuse("👍")); assert.ok(esAcuse("Listo, muchas gracias 🙏")); assert.ok(esAcuse("ok")); assert.ok(!esAcuse("100")); assert.ok(!esAcuse("si quiero 50"));
+  assert.ok(seParece("Listo don, su llamada quedó agendada para mañana a las 9:00 a. m. con Alexander", "Listo don, su llamada quedó agendada mañana 9:00 a. m. con Alexander."));
+  const env = nuevoEnv();
+  historial = [
+    { id: "r1", direction: "outgoing", message: "Listo don Pedro, su llamada quedó agendada para mañana a las 9:00 a. m.", sentVia: "api", sentAt: new Date(Date.now() - 60000).toISOString() },
+    { id: "r2", direction: "incoming", message: "👍", sentAt: new Date().toISOString() }];
+  await clienteEscribe(env);
+  assert.equal(alModelo().length, 0, "ni siquiera le pregunta al modelo"); assert.equal(envios().length, 0);
+  // Si el negocio había preguntado algo, el "ok" sí se tiene en cuenta (puede ser un sí)
+  reiniciar();
+  const env2 = nuevoEnv();
+  historial = [
+    { id: "r3", direction: "outgoing", message: "¿Le cotizo el envío a Cali?", sentVia: "api", sentAt: new Date(Date.now() - 60000).toISOString() },
+    { id: "r4", direction: "incoming", message: "ok", sentAt: new Date().toISOString() }];
+  guion = [responder({ mensaje: "Listo, ¿me regala su departamento?" })];
+  await clienteEscribe(env2);
+  assert.equal(envios().length, 1);
+  // El modelo repite su último mensaje → se le devuelve; si insiste, no se envía nada
+  reiniciar();
+  const env3 = nuevoEnv();
+  const ya = "Listo don Pedro, su llamada con mi jefe Alexander quedó agendada para mañana a las 9:00 a. m.";
+  historial = [
+    { id: "r5", direction: "outgoing", message: ya, sentVia: "api", sentAt: new Date(Date.now() - 60000).toISOString() },
+    { id: "r6", direction: "incoming", message: "a esa hora estoy en la gallera", sentAt: new Date().toISOString() }];
+  guion = [responder({ mensaje: ya }), responder({ mensaje: ya })];
+  await clienteEscribe(env3);
+  assert.match(alModelo()[1].messages.at(-1).content[0].content, /repite casi igual/);
+  assert.equal(envios().length, 0, "no reenvía lo mismo");
+  assert.match(alModelo()[0].messages[0].content, /Tus últimos mensajes en este chat \(NO los repitas/);
+});
+
+await prueba("mi jefe Alexander: siempre, en español, inglés y portugués", async () => {
+  assert.equal(jefe("Ya le paso el chat a Alexander."), "Ya le paso el chat a mi jefe Alexander.");
+  assert.equal(jefe("Alexander le confirma la hora."), "Mi jefe Alexander le confirma la hora.");
+  assert.equal(jefe("Ya le paso este caso a mi jefe Alexander."), "Ya le paso este caso a mi jefe Alexander.", "no lo duplica");
+  assert.equal(jefe("I'll tell Alexander.", "en"), "I'll tell my boss Alexander.");
+  assert.equal(jefe("Vou falar com Alexander.", "pt"), "Vou falar com meu chefe Alexander.");
+  const env = nuevoEnv();
+  historial = yaConversando("me pueden llamar?");
+  guion = [responder({ mensaje: "Claro, ya le paso este caso a Alexander.", ceder: true, motivo_cesion: "pide hablar con una persona" })];
+  await clienteEscribe(env);
+  assert.equal(envios()[0].message, "Claro, ya le paso este caso a mi jefe Alexander.");
+  assert.ok(!/mi jefe/.test(telegrams()[0].split("El agente respondió")[0]), "los avisos a Alexander no cambian");
+});
+
+await prueba("idioma: responde en el del cliente y no vuelve al español por su cuenta", async () => {
+  assert.equal(detectarIdioma("Hello, how much are the spurs?"), "en");
+  assert.equal(detectarIdioma("Olá, quanto custa o frete para o Brasil?"), "pt");
+  assert.equal(detectarIdioma("hola cuánto valen las espuelas"), "es");
+  const env = nuevoEnv();
+  historial = [{ id: "i1", direction: "incoming", message: "Hi, how much are the spurs?", sentAt: new Date().toISOString() }];
+  guion = [responder({ mensaje: "We have 4 spurs. Which of these spurs are you interested in?", idioma: "en" })];
+  await clienteEscribe(env);
+  assert.match(envios()[0].message, /^Good (morning|afternoon|evening) my friend, this is \*Talía\* 👩‍💼, my boss Alexander's virtual assistant \(AI\)\.\n\nWe have 4 spurs/);
+  assert.equal((await chat(env).st.get("perfil")).idioma, "en", "recuerda el idioma");
+  // Siguiente mensaje: el cliente manda un emoji ambiguo; el modelo intenta volver al español → se le devuelve
+  llamadas = [];
+  historial.push({ id: "i2", direction: "outgoing", message: envios.length ? "We have 4 spurs" : "", sentVia: "api", sentAt: new Date(Date.now() - 5000).toISOString() },
+    { id: "i3", direction: "incoming", message: "and the black one in 40? 50 pairs", sentAt: new Date().toISOString() });
+  guion = [responder({ mensaje: "Claro que sí, la negra en 40 le queda en $4.000 el par.", idioma: "es" }),
+    responder({ mensaje: "Sure, the black one in size 40 is $4,000 per pair. Which city should we ship it to?", idioma: "en" })];
+  await clienteEscribe(env);
+  assert.match(alModelo()[0].messages[0].content, /Idioma de la conversación: inglés\. Escribe TODO el mensaje en inglés/);
+  assert.match(alModelo()[1].messages.at(-1).content[0].content, /la conversación es en inglés/);
+  assert.match(envios()[0].message, /^Sure, the black one/);
+  // Portugués: textos fijos (audio que no se pudo escuchar) en el idioma guardado
+  reiniciar();
+  const env2 = nuevoEnv({ AI: { run: async () => ({ text: "" }) } });
+  await chat(env2 === env2 ? env2 : env2); // crea el chat
+  env2.CONVERSACIONES_WA.get(CID); await chat(env2).st.put("perfil", { idioma: "pt", respuestasAgente: 2 });
+  historial = [{ id: "i4", direction: "outgoing", message: "Qual você prefere?", sentVia: "api", sentAt: new Date(Date.now() - 60000).toISOString() },
+    { id: "i5", direction: "incoming", message: "", attachments: [{ type: "audio", url: "https://media.prueba/a.ogg", payload: { voice: true } }], sentAt: new Date().toISOString() }];
+  await webhook(env2, evento("message.received", { text: "", attachments: historial[1].attachments, sender: { phoneNumber: "+5511999998888" }, sentAt: historial[1].sentAt }));
+  await chat(env2).obj.alarm();
+  assert.match(envios()[0].message, /não consegui ouvir o seu áudio[\s\S]*meu chefe Alexander/);
+});
+
+await prueba("ve las fotos del cliente y las compara con el catálogo (ya no dice que no puede verlas)", async () => {
+  const env = nuevoEnv();
+  historial = yaConversando("cuanto vale esta?");
+  historial[1].attachments = [{ type: "image", url: "https://media.prueba/foto1.jpg" }];
+  guion = [responder({ mensaje: "Esa es nuestra *Blanca enteriza*. ¿En qué medida y cuántos pares?" })];
+  await webhook(env, evento("message.received", { text: "cuanto vale esta?", attachments: historial[1].attachments, sender: { phoneNumber: "+" + TEL }, sentAt: historial[1].sentAt }));
+  await chat(env).obj.alarm();
+  const c = alModelo()[0].messages[0].content;
+  assert.ok(Array.isArray(c), "el mensaje al modelo lleva imágenes");
+  const img = c.filter((b) => b.type === "image");
+  assert.equal(img[0].source.type, "base64"); assert.equal(img[0].source.media_type, "image/jpeg");
+  assert.ok(img.some((b) => b.source.type === "url" && b.source.url === "https://ingenieroespuelistico.com/fotos/blanca-enteriza/1.jpg"), "fotos de referencia del catálogo");
+  assert.match(c[0].text, /\[FOTO del cliente n\.º 1: la ves adjunta abajo\]/);
+  assert.match(c[0].text, /El cliente mandó 1 foto\(s\)/);
+  assert.match(alModelo()[0].system, /Tú SÍ ves las fotos del cliente/);
+  assert.equal(envios().length, 1); assert.equal(telegrams().length, 0, "no pasa el chat por una foto");
+  // Si el modelo no puede abrir una foto de referencia (400), se intenta solo con la del cliente
+  reiniciar();
+  const env2 = nuevoEnv();
+  historial = yaConversando("y esta?");
+  historial[1].attachments = [{ type: "image", url: "https://media.prueba/foto2.jpg" }];
+  guion = [{ estado: 400, cuerpo: { error: { message: "Could not process image" } } }, responder({ mensaje: "Es la *Negra enteriza*." })];
+  await clienteEscribe(env2);
+  assert.ok(!alModelo()[1].messages[0].content.some((b) => b.type === "image" && b.source.type === "url"));
+  assert.equal(envios()[0].message, "Es la *Negra enteriza*.");
+});
+
+await prueba("seguimiento: apagado por defecto; encendido, retoma una vez dentro de las 24 h y entre 9 a. m. y 8 p. m.", async () => {
+  // Hora: lo más tarde posible dentro de ~21 h, en horario
+  const t = Date.parse("2026-12-15T15:00:00Z"); // martes 10:00 a. m. Colombia
+  const h = horaSeguimiento(t, t);
+  assert.equal(h, t + 9.75 * 3600e3, "21 h caen a las 7:00 a. m.: se adelanta a las 7:45 p. m. del mismo día");
+  assert.equal(horaSeguimiento(Date.parse("2026-12-19T15:00:00Z"), Date.parse("2026-12-19T15:00:00Z")) > 0, true);
+  // Apagado: no programa nada
+  const env = nuevoEnv();
+  historial = yaConversando("cuanto valen 50 pares de la blanca?");
+  guion = [responder({ mensaje: "50 pares le quedan en $200.000. ¿A qué ciudad se las enviamos?", seguimiento: true })];
+  await clienteEscribe(env);
+  assert.equal(await chat(env).st.get("seguimiento"), undefined);
+  // Encendido: programa, y al sonar la alarma escribe un solo mensaje
+  reiniciar();
+  const env2 = nuevoEnv({ AGENTE_SEGUIMIENTO: "si" });
+  historial = yaConversando("cuanto valen 50 pares de la blanca?");
+  guion = [responder({ mensaje: "50 pares le quedan en $200.000. ¿A qué ciudad se las enviamos?", seguimiento: true })];
+  await clienteEscribe(env2);
+  const seg = await chat(env2).st.get("seguimiento");
+  assert.ok(seg && seg.en > Date.now(), "queda programado");
+  assert.equal(chat(env2).st._a.alarma, seg.en, "la alarma queda para la hora del seguimiento");
+  // Simula que llegó la hora: el último mensaje es de Talía y el cliente no volvió
+  historial.push({ id: envios().length ? "wamid.AG1" : "x", direction: "outgoing", message: "50 pares le quedan en $200.000. ¿A qué ciudad se las enviamos?", sentVia: "api", sentAt: new Date().toISOString() });
+  llamadas = [];
+  guion = [responder({ mensaje: "Don Pedro, ¿pudo mirar lo de las 50 blancas? Si me dice su ciudad le cotizo el envío." })];
+  const ahoraReal = Date.now;
+  Date.now = () => seg.en + 1000; // llegó la hora del seguimiento (siempre en horario)
+  try { await chat(env2).obj.alarm(); } finally { Date.now = ahoraReal; }
+  assert.match(alModelo()[0].messages[0].content, /SEGUIMIENTO: el cliente no ha vuelto a escribir/);
+  assert.equal(envios().length, 1);
+  assert.equal((await chat(env2).st.get("perfil")).seguimientos.length, 1, "uno solo por semana");
+  assert.equal(await chat(env2).st.get("seguimiento"), undefined, "no programa otro desde un seguimiento");
+  // Si el cliente escribe, el seguimiento se cancela
+  await chat(env2).st.put("seguimiento", { ...seg });
+  await webhook(env2, evento("message.received", { text: "ya le digo", sender: { phoneNumber: "+" + TEL } }));
+  assert.equal(await chat(env2).st.get("seguimiento"), undefined);
 });
 
 console.log(`\n${pasaron} pruebas pasaron`);
