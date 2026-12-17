@@ -26,8 +26,9 @@ const AGENDA = {
   duracionMinutos: 15,              // cada llamada (también es el intervalo entre horas disponibles)
   anticipacionMinutos: 60,          // no se puede agendar para dentro de menos tiempo que esto
   diasAMostrar: 10,
-  lunesAViernes: ["08:00", "15:00"],
-  sabado: ["08:00", "14:00"],
+  // Llamadas de 9:00 a. m. a 8:00 p. m. (decisión de Alexander, dic 2026); la última empieza 7:45 p. m.
+  lunesAViernes: ["09:00", "20:00"],
+  sabado: ["09:00", "20:00"],
   descanso: ["12:00", "13:30"],     // no se agenda en este rato
   // Festivos de Colombia (actualizar cada año)
   festivos: [

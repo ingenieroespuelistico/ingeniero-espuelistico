@@ -40,6 +40,7 @@ export { ConversacionWA };
 // Catálogo en vivo (existencias y CRM en D1). Si la base no existe o falla, Talía usa el catálogo fijo.
 conectarCatalogo({ Tienda, FOTOS });
 conectarAgente({ Tienda, catalogoVivo, fichaProducto, buscarProductos, registrarContacto, fleteColombia, fleteDHL, tasaDolar, telegram, horariosLlamada, reservarLlamada, moverLlamada, cancelarLlamada, leerCliente, leerPedido, ETAPAS });
+conectarAgente({ tasasDelDia }); // tasas de todas las monedas para que el agente dé precios en la moneda del cliente
 
 const CABECERAS = {
   "Content-Type": "application/json; charset=utf-8",
@@ -677,6 +678,21 @@ async function tasaDolar(env) {
   } catch (e) { console.log("tasa del dólar", e && e.message); }
   return respaldo;
 }
+// Todas las tasas del día (unidades de cada moneda por 1 dólar), para que el agente de WhatsApp dé precios en
+// colones, soles, pesos mexicanos, reales… Se guardan 6 horas. Si la consulta falla, se usan las de respaldo de precios.js.
+async function tasasDelDia(env) {
+  const respaldo = { ...Tienda.TASAS_RESPALDO.porDolar };
+  const sirve = (d) => d && d.porDolar && Number(d.porDolar.COP) > 0 && Math.abs(Number(d.porDolar.COP) / respaldo.COP - 1) < 0.3;
+  try {
+    if (env.PEDIDOS) { const g = await env.PEDIDOS.get("tasas:USD"); if (g) { const d = JSON.parse(g); if (sirve(d)) return d; } }
+    const r = await fetchT("https://open.er-api.com/v6/latest/USD", {}, 5000);
+    const j = (await r.json()) || {};
+    const porDolar = Object.fromEntries(Object.entries(j.rates || {}).filter(([k, v]) => /^[A-Z]{3}$/.test(k) && Number(v) > 0).map(([k, v]) => [k, Number(v)]));
+    const d = { porDolar, fecha: fechaCO(Date.parse(j.time_last_update_utc || "") || Date.now()), fuente: "del día" };
+    if (sirve(d)) { if (env.PEDIDOS) await env.PEDIDOS.put("tasas:USD", JSON.stringify(d), { expirationTtl: 6 * 3600 }); return d; }
+  } catch (e) { console.log("tasas del día", e && e.message); }
+  return { porDolar: respaldo, fecha: Tienda.TASAS_RESPALDO.fecha, fuente: "respaldo" };
+}
 const nombrePais = (iso) => { try { return new Intl.DisplayNames(["es"], { type: "region" }).of(iso); } catch { return iso; } };
 const dolares = (n) => `USD ${Number(n || 0).toFixed(2)}`;
 
@@ -955,7 +971,8 @@ async function agendaOcupado(env) {
 const fechaCO = (ms) => new Date(ms - 5 * 3600e3).toISOString().slice(0, 10);
 const textoCuando = (ms) => new Intl.DateTimeFormat("es-CO", { timeZone: "America/Bogota", weekday: "long", day: "numeric", month: "long", hour: "numeric", minute: "2-digit" }).format(new Date(ms));
 
-// Próximos horarios libres: por defecto el primero de la mañana y el primero de la tarde de cada día
+// Próximos horarios libres, en orden y seguidos (los más cercanos primero): así las llamadas quedan juntas y organizadas,
+// no una en la mañana y otra en la tarde. Con franja, solo la mañana o solo la tarde.
 async function horariosLlamada(env, { franja = "", desde = "", max = 6, fresco = false } = {}) {
   if (!cuentaServicio(env)) return { activa: false };
   const A = Tienda.AGENDA, lista = await listaOcupado(env, fresco), ahora = Date.now(), libres = [];
@@ -969,8 +986,7 @@ async function horariosLlamada(env, { franja = "", desde = "", max = 6, fresco =
       if (franja === "tarde" && t < 12 * 60) return false;
       return !lista.some((o) => inicio < Date.parse(o.fin) && fin > Date.parse(o.inicio));
     });
-    const elegidos = franja ? delDia.slice(0, 3) : [delDia.find((t) => t < 12 * 60), delDia.find((t) => t >= 12 * 60)].filter((t) => t !== undefined);
-    for (const t of elegidos) if (libres.length < max) libres.push({ dia, minutos: t, texto: textoCuando(C.instanteColombia(dia, t)) });
+    for (const t of delDia) if (libres.length < max) libres.push({ dia, minutos: t, texto: textoCuando(C.instanteColombia(dia, t)) });
   }
   return { activa: true, libres };
 }
