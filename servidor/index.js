@@ -28,6 +28,7 @@ import { crearPQR, consultarPQR } from "./pqr.js";
 import { atenderWhatsApp, diagnosticoWhatsApp, conectarAgente, modoAgente, ConversacionWA, agendaEnOrden, central } from "./agente.js";
 import { notificar, desdeTelegram } from "./notificaciones.js";
 import { conectarCatalogo, estadoPublico, actualizarProductos, servirFoto, scriptTienda, catalogoVivo, fichaProducto, buscarProductos, registrarContacto } from "./catalogo-vivo.js";
+import { conectarPedidoChat, crearPedidoDeChat } from "./pedido-chat.js";
 import { FOTOS } from "./fotos.generado.js";
 import { sistecreditoListo, ambienteSTC, esPrueba, iniciarPago, consultarTransaccion, estadoDe, estadoTienda, idValido, probarSistecredito, simulacion, pedidoDeFactura, noExiste } from "./sistecredito.js";
 
@@ -40,6 +41,8 @@ export { ConversacionWA };
 // Catálogo en vivo (existencias y CRM en D1). Si la base no existe o falla, Talía usa el catálogo fijo.
 conectarCatalogo({ Tienda, FOTOS, telegram });
 conectarAgente({ Tienda, catalogoVivo, fichaProducto, buscarProductos, registrarContacto, fleteColombia, fleteDHL, tasaDolar, telegram, horariosLlamada, reservarLlamada, moverLlamada, cancelarLlamada, leerCliente, leerPedido, ETAPAS });
+conectarPedidoChat({ Tienda, telegram, idPedido });
+conectarAgente({ crearPedidoDeChat });
 conectarAgente({ tasasDelDia }); // tasas de todas las monedas para que el agente dé precios en la moneda del cliente
 
 const CABECERAS = {

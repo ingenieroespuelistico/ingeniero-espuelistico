@@ -68,9 +68,11 @@
   addEventListener("hashchange", () => { if (!$("#app").hidden) pintar(); });
   function pintar() {
     const { k, v } = ruta();
-    const seccion = { pedido: "pedidos", cliente: "clientes", pqrs: "hoy", pqr: "hoy", stock: "hoy", producto: "hoy", nuevos: "hoy", editar: "hoy" }[k] || k;
+    const seccion = { pedido: "pedidos", nuevo: "pedidos", clientes: "mas", cliente: "mas", pqrs: "mas", pqr: "mas", stock: "mas", producto: "mas", nuevos: "mas", editar: "mas" }[k] || k;
+    $("#vista").onclick = null; seleccion = null;
+    pintarNumeros();
     $$(".menu a").forEach((a) => { if (a.dataset.seccion === seccion) a.setAttribute("aria-current", "page"); else a.removeAttribute("aria-current"); });
-    const vistas = { hoy: vistaHoy, pedidos: vistaPedidos, pedido: () => vistaPedido(v), clientes: vistaClientes, cliente: () => vistaCliente(v), nuevo: vistaNuevo, pqrs: vistaPQRs, pqr: () => vistaPQR(v), stock: vistaStock, producto: () => vistaProducto(v), nuevos: vistaNuevos, editar: () => vistaEditar(v) };
+    const vistas = { hoy: vistaHoy, chats: vistaChats, mas: vistaMas, pedidos: vistaPedidos, pedido: () => vistaPedido(v), clientes: vistaClientes, cliente: () => vistaCliente(v), nuevo: vistaNuevo, pqrs: vistaPQRs, pqr: () => vistaPQR(v), stock: vistaStock, producto: () => vistaProducto(v), nuevos: vistaNuevos, editar: () => vistaEditar(v) };
     (vistas[k] || vistaHoy)();
     scrollTo(0, 0);
   }
@@ -79,29 +81,39 @@
 
   /* ---------- Piezas ---------- */
   const etiqueta = (e) => `<span class="etiqueta e-${esc(e)}">${esc(ETAPAS[e] || e)}</span>`;
+  let seleccion = null; // códigos marcados mientras se eligen pedidos para eliminar
   function itemPedido(p) {
-    const marcas = PAGADOS.includes(p.e) ? [
+    const marcas = p.rv && p.e === "por_pagar" ? `<span class="etiqueta marca-falta">Revisar datos${p.fa ? ` · faltan ${p.fa}` : ""}</span>` : PAGADOS.includes(p.e) ? [
       p.g ? `<span class="etiqueta marca-ok">Guía</span>` : p.e !== "por_despachar" ? `<span class="etiqueta marca-falta">Sin guía</span>` : "",
       p.co != null ? `<span class="etiqueta marca-ok">Costo</span>` : `<span class="etiqueta marca-falta">Sin costo</span>`,
       p.pv ? `<span class="etiqueta marca-ok">Proveedores</span>` : `<span class="etiqueta marca-falta">Proveedores</span>`,
     ].join("") : "";
-    return `<a class="item" href="#pedido=${encodeURIComponent(p.id)}">
+    const abre = seleccion ? `<label class="item item--elegir"><input type="checkbox" data-elegir="${esc(p.id)}" ${seleccion.has(p.id) ? "checked" : ""}>` : `<a class="item" href="#pedido=${encodeURIComponent(p.id)}">`;
+    return `${abre}
       <span><span class="item__nombre">${esc(p.n || "Sin nombre")}</span><br><span class="item__dato">${esc(p.ci || "")}${p.ci ? " · " : ""}${fecha(p.f)} · ${esc(corto(p.id))}${p.ca && p.ca !== "web" ? " · " + esc(p.ca) : ""}</span></span>
       <span><span class="item__valor">${valor(p)}</span><br>${etiqueta(p.e)}</span>
       ${marcas ? `<span class="item__marcas">${marcas}</span>` : ""}
-    </a>`;
+    ${seleccion ? "</label>" : "</a>"}`;
   }
+  // Listas por páginas (nunca infinitas). Recuerda en qué página iba cada lista.
+  const POR_PAGINA = 10, paginas = {};
+  function paginar(caja, clave, lista, dibujar, vacio, alPintar) {
+    const total = Math.max(1, Math.ceil(lista.length / POR_PAGINA));
+    const n = paginas[clave] = Math.min(Math.max(1, paginas[clave] || 1), total);
+    caja.innerHTML = !lista.length ? `<p class="vacio">${vacio}</p>` : `<div class="lista">${lista.slice((n - 1) * POR_PAGINA, n * POR_PAGINA).map(dibujar).join("")}</div>
+      ${total > 1 ? `<div class="paginas"><button type="button" class="btn btn--borde btn--chico" data-pag="${n - 1}" ${n === 1 ? "disabled" : ""}>← Anterior</button><span>${n} de ${total}</span><button type="button" class="btn btn--borde btn--chico" data-pag="${n + 1}" ${n === total ? "disabled" : ""}>Siguiente →</button></div>` : ""}`;
+    $$("[data-pag]", caja).forEach((b) => { b.onclick = () => { paginas[clave] = Number(b.dataset.pag); paginar(caja, clave, lista, dibujar, vacio, alPintar); scrollTo(0, 0); }; });
+    if (alPintar) alPintar();
+  }
+  const pestanas = (lista, actual, nombre) => `<nav class="pestanas" aria-label="${nombre}">${lista.map(([href, t, num, id]) => `<a href="#${href}" ${id === actual ? 'aria-current="true"' : ""}>${t}${num ? ` <b>${num}</b>` : ""}</a>`).join("")}</nav>`;
   const listaPedidos = (lista, vacio) => (lista.length ? `<div class="lista">${lista.map(itemPedido).join("")}</div>` : `<p class="vacio">${vacio}</p>`);
 
   /* ---------- Hoy ---------- */
   function vistaHoy() {
     titulo("Hoy");
-    const de = (e) => pedidos.filter((p) => p.e === e);
-    const porDespachar = de("por_despachar"), despachados = de("despachado");
-    const hace3 = Date.now() - 3 * 86400000;
-    const carritos = de("por_pagar").filter((p) => Date.parse(p.f) > hace3);
-    const proveedores = pedidos.filter((p) => PAGADOS.includes(p.e) && !p.pv);
-    const sinCosto = pedidos.filter((p) => ["despachado", "entregado"].includes(p.e) && p.co == null);
+    const de = (origen, e) => pedidos.filter((p) => origenDe(p) === origen && enEstado(p, e)).length;
+    const c = contarChats(), revisar = de("whatsapp", "por_revisar");
+    const kpi = (href, n, texto, alerta) => `<a class="kpi ${alerta && n ? "kpi--alerta" : ""}" href="#${href}"><strong>${n}</strong><span>${texto}</span></a>`;
     const mes = mesDe(new Date().toISOString());
     const delMes = pedidos.filter((p) => PAGADOS.includes(p.e) && p.pa && mesDe(p.pa) === mes);
     const ventas = delMes.reduce((s, p) => s + (Number(p.v) || 0), 0);
@@ -109,14 +121,15 @@
     const ganancia = conCosto.reduce((s, p) => s + (Number(p.s) || 0) - (Number(p.co) || 0), 0);
     vista(`
       <section class="tarjeta notif" id="notificaciones" hidden></section>
-      ${seccionPendientes()}
+      <h2 class="grupo">Para hacer hoy</h2>
       <div class="kpis">
-        <a class="kpi ${porDespachar.length ? "kpi--alerta" : ""}" href="#pedidos=por_despachar"><strong>${porDespachar.length}</strong><span>Por despachar</span></a>
-        <a class="kpi" href="#pedidos=despachado"><strong>${despachados.length}</strong><span>Despachados (confirmar entrega)</span></a>
-        <a class="kpi" href="#pedidos=proveedores"><strong>${proveedores.length}</strong><span>Proveedores por pagar</span></a>
-        <a class="kpi" href="#pedidos=sin_costo"><strong>${sinCosto.length}</strong><span>Sin costo registrado</span></a>
-        <a class="kpi kpi--ancho" href="#stock" id="kpi-stock"><strong>📦 Stock</strong><span>Existencias por medida y color: lo que Talía ofrece y la tienda muestra</span></a>
-        <a class="kpi kpi--ancho ${pqrAbiertas ? "kpi--alerta" : ""}" href="#pqrs"><strong>${pqrAbiertas}</strong><span>Peticiones, quejas y reclamos por responder (máximo 15 días hábiles)</span></a>
+        ${kpi("chats", c.responder.length, "Chats por responder", true)}
+        ${kpi("chats=llamadas", c.llamadas.length, "Llamadas pendientes", true)}
+        ${kpi("pedidos=web.por_despachar", de("web", "por_despachar"), "Por despachar, de la página", true)}
+        ${kpi("pedidos=whatsapp.por_despachar", de("whatsapp", "por_despachar"), "Por despachar, de WhatsApp", true)}
+        ${revisar ? kpi("pedidos=whatsapp.por_revisar", revisar, "Pedidos de WhatsApp por revisar", true) : ""}
+        ${["web", "whatsapp"].map((o) => (de(o, "cuentas") ? kpi(`pedidos=${o}.cuentas`, de(o, "cuentas"), `Con costo o proveedores pendientes, de ${o === "web" ? "la página" : "WhatsApp"}`) : "")).join("")}
+        ${pqrAbiertas ? kpi("pqrs", pqrAbiertas, "Quejas y reclamos por responder (máximo 15 días hábiles)", true) : ""}
       </div>
       <section class="tarjeta">
         <h2>${esc(fecha(new Date().toISOString(), { month: "long", year: "numeric" }))}</h2>
@@ -126,9 +139,6 @@
           <div><b>${conCosto.length ? pesos(ganancia) : "—"}</b><small>ganancia${conCosto.length < delMes.length ? ` (${conCosto.length} de ${delMes.length} con costo)` : ""}</small></div>
         </div>
       </section>
-      <section class="tarjeta"><h2>📦 Por despachar</h2>${listaPedidos(porDespachar, "Nada pendiente por despachar.")}</section>
-      ${despachados.length ? `<section class="tarjeta"><h2>🚚 Despachados</h2>${listaPedidos(despachados.slice(0, 15), "")}</section>` : ""}
-      ${carritos.length ? `<section class="tarjeta"><h2>🛒 Sin pagar (últimos 3 días)</h2>${listaPedidos(carritos.slice(0, 15), "")}</section>` : ""}
       <section class="tarjeta"><h2>Conexiones</h2><div id="conexiones"><button class="btn btn--borde btn--ancho" id="revisar-conexiones">Revisar conexiones (pagos, envíos, calendario…)</button></div>
         <details><summary>Telegram dejó de avisar</summary><p class="item__dato">1) Abra en Telegram el chat con su bot de avisos y escríbale <b>/start</b>. 2) Vuelva aquí y toque el botón. Los avisos quedan llegando a ese chat, aunque se publiquen cambios.</p>
         <button class="btn btn--azul btn--ancho" id="conectar-telegram">Conectar Telegram</button></details></section>
@@ -140,7 +150,6 @@
       catch (err) { aviso(err.message, 7000); }
       e.target.disabled = false;
     };
-    activarPendientes();
     pintarNotificaciones();
   }
 
@@ -241,6 +250,7 @@
   const TIPOS_PENDIENTE = {
     cedido: (x) => `🤝 ${asistente} te pasó a ${x.nombre || "un cliente"}`,
     freno: (x) => `🛑 ${asistente} se frenó con ${x.nombre || "un cliente"}`,
+    escribio: (x) => `💬 ${x.nombre || "Un cliente"} le volvió a escribir`,
     aviso: (x) => `👀 Pendiente: ${x.nombre || "un cliente"}`,
     solicitud_llamada: (x) => `📞 ${x.nombre || "Un cliente"} pide que lo llames`,
     llamada: (x) => `🗓 Llamada: ${x.nombre || "cliente"}`,
@@ -253,27 +263,63 @@
     if (calor(a) !== calor(b)) return calor(a) - calor(b);
     return Date.parse(b.fecha) - Date.parse(a.fecha);
   }
-  function seccionPendientes() {
-    if (!bandeja.length) return `<section class="tarjeta"><h2>🔔 Pendientes</h2><p class="vacio">Nada pendiente: ${esc(asistente)} está atendiendo sola.</p></section>`;
-    const items = bandeja.slice().sort(ordenPendientes).map((x) => {
-      const num = soloDigitos(x.tel);
-      const titulo = (TIPOS_PENDIENTE[x.tipo] || ((y) => y.nombre || "Pendiente"))(x);
-      const cuando = x.tipo === "llamada" ? `${esc(x.cuando || fechaHora(x.inicio))} (hora de Colombia)` : fechaHora(x.fecha);
-      return `<div class="pendiente pendiente--${esc(x.tipo)}">
-        <span class="pendiente__titulo">${esc(titulo)}${x.temperatura ? ` <span class="lead lead--${esc(x.temperatura)}">${{ caliente: "🔥 Caliente", tibio: "🌤 Tibio", frio: "❄️ Frío" }[x.temperatura] || ""}</span>` : ""}</span>
-        <p class="pendiente__dato">${cuando}${x.motivo ? " · " + esc(x.motivo) : ""}</p>
-        ${x.resumen ? `<p class="pendiente__dato">${esc(x.resumen)}</p>` : ""}
-        <div class="pendiente__botones">
-          ${num ? `<a class="btn btn--wa btn--chico" href="https://wa.me/${num}" target="_blank" rel="noopener">WhatsApp</a>` : ""}
-          ${num && (x.tipo === "llamada" || x.tipo === "solicitud_llamada") ? `<a class="btn btn--borde btn--chico" href="tel:+${num}">Llamar</a>` : ""}
-          ${x.cid && (x.tipo === "cedido" || x.tipo === "freno") ? `<button class="btn btn--borde btn--chico" data-pendiente="${esc(x.id)}" data-accion-p="devolver">Devolver a ${esc(asistente)}</button>` : ""}
-          <button class="btn btn--borde btn--chico" data-pendiente="${esc(x.id)}" data-accion-p="resolver">✓ Listo</button>
-        </div>
-      </div>`;
-    }).join("");
-    return `<section class="tarjeta"><h2>🔔 Pendientes (${bandeja.length})</h2><div class="pendientes">${items}</div></section>`;
+  const SEMANA = 7 * 86400000;
+  function contarChats() {
+    const llamada = (x) => x.tipo === "llamada" || x.tipo === "solicitud_llamada";
+    const chats = bandeja.filter((x) => !llamada(x)), viejo = (x) => Date.now() - Date.parse(x.fecha) > SEMANA;
+    return { responder: chats.filter((x) => !viejo(x)).sort(ordenPendientes), llamadas: bandeja.filter(llamada).sort(ordenPendientes), antiguos: chats.filter(viejo).sort(ordenPendientes) };
+  }
+  // Números rojos del menú de abajo
+  function pintarNumeros() {
+    const c = contarChats();
+    const n = { chats: c.responder.length + c.llamadas.length, pedidos: pedidos.filter((p) => p.e === "por_despachar" || enEstado(p, "por_revisar")).length };
+    $$("[data-num]").forEach((b) => { const v = n[b.dataset.num]; b.textContent = v > 99 ? "99+" : v; b.hidden = !v; });
+  }
+  function tarjetaPendiente(x) {
+    const num = soloDigitos(x.tel), llamada = x.tipo === "llamada" || x.tipo === "solicitud_llamada";
+    const titulo = (TIPOS_PENDIENTE[x.tipo] || ((y) => y.nombre || "Pendiente"))(x);
+    const cuando = x.tipo === "llamada" ? `${esc(x.cuando || fechaHora(x.inicio))} (hora de Colombia)` : fechaHora(x.fecha);
+    const pedido = x.pedido && pedidos.find((p) => p.id === x.pedido && p.e !== "eliminado");
+    return `<div class="pendiente pendiente--${esc(x.tipo)}">
+      <span class="pendiente__titulo">${esc(titulo)}${x.temperatura ? ` <span class="lead lead--${esc(x.temperatura)}">${{ caliente: "🔥 Caliente", tibio: "🌤 Tibio", frio: "❄️ Frío" }[x.temperatura] || ""}</span>` : ""}</span>
+      <p class="pendiente__dato">${{ messenger: "Messenger · ", instagram: "Instagram · " }[x.canal] || ""}${cuando}${x.motivo ? " · " + esc(x.motivo) : ""}</p>
+      ${x.resumen ? `<p class="pendiente__dato">${esc(x.resumen)}</p>` : ""}
+      <div class="acciones">
+        ${num ? (llamada ? `<a class="btn btn--azul" href="tel:+${num}">Llamar</a><a class="btn btn--wa" href="https://wa.me/${num}" target="_blank" rel="noopener">WhatsApp</a>` : `<a class="btn btn--wa btn--ancho" href="https://wa.me/${num}" target="_blank" rel="noopener">Responder en WhatsApp</a>`) : ""}
+        ${pedido ? `<a class="btn btn--borde" href="#pedido=${encodeURIComponent(pedido.id)}">Ver pedido</a>` : x.cid && !llamada ? `<button class="btn btn--borde" data-crear-pedido="${esc(x.id)}">Crear pedido</button>` : ""}
+        <button class="btn btn--borde ${llamada ? "btn--ancho" : ""}" data-pendiente="${esc(x.id)}" data-accion-p="resolver">✓ Listo</button>
+        ${x.cid && !llamada && x.tipo !== "aviso" ? `<button class="btn btn--texto btn--ancho" data-pendiente="${esc(x.id)}" data-accion-p="devolver">Que ${esc(asistente)} siga atendiendo este chat</button>` : ""}
+      </div>
+    </div>`;
+  }
+  function vistaChats() {
+    titulo("Chats");
+    const c = contarChats(), v = ["llamadas", "antiguos"].includes(ruta().v) ? ruta().v : "responder";
+    vista(`
+      ${pestanas([["chats", "Por responder", c.responder.length, "responder"], ["chats=llamadas", "Llamadas", c.llamadas.length, "llamadas"], ["chats=antiguos", "Antiguos", c.antiguos.length, "antiguos"]], v, "Chats")}
+      <p class="ayuda">${{ responder: "Cuando usted le contesta al cliente en WhatsApp, el chat sale solo de esta lista.", llamadas: "Las llamadas agendadas salen solas dos horas después de su hora.", antiguos: "Chats de hace más de 7 días que nadie cerró." }[v]}</p>
+      ${v === "antiguos" && c.antiguos.length ? `<button class="btn btn--borde btn--ancho" id="cerrar-antiguos">✓ Marcar los ${c.antiguos.length} como listos</button>` : ""}
+      <div id="lista-chats"></div>`);
+    paginar($("#lista-chats"), "chats-" + v, c[v], tarjetaPendiente, { responder: `Nada por responder: ${esc(asistente)} está atendiendo sola.`, llamadas: "No hay llamadas pendientes.", antiguos: "No hay chats antiguos." }[v], activarPendientes);
+    const b = $("#cerrar-antiguos");
+    if (b) b.onclick = async () => {
+      if (!confirm(`¿Marcar ${c.antiguos.length} chats antiguos como listos? No se borra nada en WhatsApp.`)) return;
+      b.disabled = true;
+      const ids = c.antiguos.map((x) => x.id);
+      try { await enviar("pendientes-listos", { ids }); bandeja = bandeja.filter((x) => !ids.includes(x.id)); aviso("Listo"); pintar(); } catch (e) { b.disabled = false; aviso(e.message, 4000); }
+    };
+  }
+  async function pedidoDeChat(boton, cuerpo) {
+    const antes = boton.textContent; boton.disabled = true; boton.textContent = "Leyendo el chat…";
+    try {
+      const r = await enviar("pedido-de-chat", cuerpo);
+      await cargar(); aviso(r.existia ? "Ese pedido ya estaba en la app" : "Pedido armado: revise los datos", 3500);
+      const destino = `#pedido=${encodeURIComponent(r.pedido.id)}`;
+      if (location.hash === destino) pintar(); else location.hash = destino;
+    } catch (e) { boton.disabled = false; boton.textContent = antes; aviso(e.message, 6000); }
   }
   function activarPendientes() {
+    $$("[data-crear-pedido]").forEach((b) => { b.onclick = () => pedidoDeChat(b, { pendiente: b.dataset.crearPedido }); });
     $$("[data-pendiente]").forEach((b) => {
       b.onclick = async () => {
         b.disabled = true;
@@ -281,7 +327,7 @@
           await enviar("pendiente", { id: b.dataset.pendiente, accion: b.dataset.accionP });
           bandeja = bandeja.filter((x) => x.id !== b.dataset.pendiente);
           aviso(b.dataset.accionP === "devolver" ? `${asistente} vuelve a atender ese chat` : "Listo");
-          if (ruta().k === "hoy") vistaHoy();
+          pintarNumeros(); if (ruta().k === "chats") vistaChats();
         } catch (e) { b.disabled = false; aviso(e.message, 4000); }
       };
     });
@@ -298,31 +344,68 @@
   }
 
   /* ---------- Pedidos ---------- */
-  const FILTROS = [["todos", "Todos"], ["por_despachar", "Por despachar"], ["despachado", "Despachados"], ["entregado", "Entregados"], ["por_pagar", "Por pagar"], ["proveedores", "Proveedores pendientes"], ["sin_costo", "Sin costo"], ["cerrados", "Cancelados/vencidos"]];
+  const ESTADOS = [["por_revisar", "Por revisar"], ["por_despachar", "Por despachar"], ["por_pagar", "Por pagar"], ["despachado", "Despachados"], ["entregado", "Entregados"], ["cuentas", "Cuentas"], ["cerrados", "Cancelados"], ["papelera", "Papelera"]];
+  const VACIOS = { por_revisar: "No hay pedidos por revisar.", por_despachar: "Nada por despachar.", por_pagar: "Nadie debe un pago.", despachado: "No hay pedidos en camino.", entregado: "Todavía no hay pedidos entregados.", cuentas: "Todos los pedidos tienen costo y proveedores pagados.", cerrados: "No hay pedidos cancelados ni vencidos.", papelera: "La papelera está vacía." };
+  const AYUDAS = { por_revisar: "Se armaron leyendo el chat. Revise los datos y confírmelos.", cuentas: "Les falta el costo o el pago a proveedores.", papelera: "Se borran solos a los 30 días. Desde aquí puede restaurarlos." };
+  function origenDe(p) { return !p.ca || p.ca === "web" ? "web" : "whatsapp"; }
+  function enEstado(p, e) {
+    const revisar = p.e === "por_pagar" && Boolean(p.rv);
+    return e === "por_revisar" ? revisar : e === "por_pagar" ? p.e === "por_pagar" && !revisar
+      : e === "cuentas" ? (PAGADOS.includes(p.e) && !p.pv) || (["despachado", "entregado"].includes(p.e) && p.co == null)
+      : e === "cerrados" ? ["vencido", "cancelado", "devuelto", "contracargo"].includes(p.e)
+      : e === "papelera" ? p.e === "eliminado" : p.e === e;
+  }
   let filtroTexto = "";
+  const norm = (t) => String(t || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
   function vistaPedidos() {
-    const { v } = ruta();
-    const filtro = FILTROS.some(([k]) => k === v) ? v : "todos";
+    const partes = ruta().v.split("."), origen = partes[0] === "whatsapp" ? "whatsapp" : "web";
+    const pedido = partes[1] || partes[0];
+    const estados = ESTADOS.filter(([k]) => origen === "whatsapp" || k !== "por_revisar");
+    const estado = estados.some(([k]) => k === pedido) ? pedido : "por_despachar";
+    const deOrigen = pedidos.filter((p) => origenDe(p) === origen);
+    const abiertos = (o) => pedidos.filter((p) => origenDe(p) === o && (p.e === "por_despachar" || enEstado(p, "por_revisar"))).length;
     titulo("Pedidos");
     vista(`
-      <div class="buscar"><input type="search" id="buscar-pedido" placeholder="Buscar por cliente, ciudad o código" value="${esc(filtroTexto)}" autocomplete="off"></div>
-      <div class="filtros" role="group" aria-label="Filtrar">${FILTROS.map(([k, t]) => `<a class="filtro" href="#pedidos=${k}" aria-pressed="${k === filtro}">${t}</a>`).join("")}</div>
-      <div id="lista-pedidos"></div>`);
+      ${pestanas([[`pedidos=web.${estado}`, "🌐 De la página", abiertos("web"), "web"], [`pedidos=whatsapp.${estado}`, "💬 De WhatsApp", abiertos("whatsapp"), "whatsapp"]], origen, "De dónde viene el pedido")}
+      <div class="fila-buscar"><input type="search" id="buscar-pedido" aria-label="Buscar pedido" placeholder="Buscar cliente, ciudad o código" value="${esc(filtroTexto)}" autocomplete="off"><a class="btn btn--azul" href="#nuevo">+ Nuevo</a></div>
+      <div class="filtros" role="group" aria-label="Estado del pedido">${estados.map(([k, t]) => { const n = deOrigen.filter((p) => enEstado(p, k)).length; return `<a class="filtro" href="#pedidos=${origen}.${k}" ${k === estado ? 'aria-current="true"' : ""}>${t}${n ? ` <b>${n}</b>` : ""}</a>`; }).join("")}</div>
+      ${AYUDAS[estado] ? `<p class="ayuda">${AYUDAS[estado]}</p>` : ""}
+      <div id="lista-pedidos"></div>
+      <div id="barra-elegir"></div>`);
     const pintarLista = () => {
-      const q = filtroTexto.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
-      const norm = (t) => String(t || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
-      const lista = pedidos.filter((p) => {
-        const pasa = filtro === "todos" ? true
-          : filtro === "proveedores" ? PAGADOS.includes(p.e) && !p.pv
-          : filtro === "sin_costo" ? ["despachado", "entregado"].includes(p.e) && p.co == null
-          : filtro === "cerrados" ? ["vencido", "cancelado", "devuelto", "contracargo"].includes(p.e)
-          : p.e === filtro;
-        return pasa && (!q || norm(`${p.n} ${p.ci} ${p.id} ${p.c}`).includes(q));
+      const q = norm(filtroTexto);
+      const lista = q ? pedidos.filter((p) => p.e !== "eliminado" && norm(`${p.n} ${p.ci} ${p.id} ${p.c}`).includes(q)) : deOrigen.filter((p) => enEstado(p, estado));
+      paginar($("#lista-pedidos"), q ? "buscar" : `${origen}-${estado}`, lista, itemPedido, q ? "Ningún pedido coincide con esa búsqueda." : VACIOS[estado], () => {
+        $$("[data-elegir]").forEach((x) => { x.onchange = () => { if (x.checked) seleccion.add(x.dataset.elegir); else seleccion.delete(x.dataset.elegir); pintarBarra(lista); }; });
       });
-      $("#lista-pedidos").innerHTML = listaPedidos(lista.slice(0, 200), "No hay pedidos con ese filtro.");
+      pintarBarra(lista);
     };
-    $("#buscar-pedido").addEventListener("input", (e) => { filtroTexto = e.target.value; pintarLista(); });
+    const pintarBarra = (lista) => {
+      const caja = $("#barra-elegir"), papelera = estado === "papelera" && !filtroTexto;
+      if (!lista.length) { caja.innerHTML = ""; return; }
+      if (!seleccion) { caja.innerHTML = `<button class="btn btn--texto btn--ancho" id="elegir">Elegir varios para ${papelera ? "restaurar o borrar" : "eliminar"}</button>`; $("#elegir").onclick = () => { seleccion = new Set(); pintarLista(); }; return; }
+      const n = seleccion.size, dis = n ? "" : "disabled";
+      caja.innerHTML = `<div class="acciones">${papelera ? `<button class="btn btn--azul" data-pap="restaurar" ${dis}>Restaurar ${n || ""}</button><button class="btn btn--rojo" data-pap="definitivo" ${dis}>Borrar ${n || ""}</button>` : `<button class="btn btn--rojo btn--ancho" data-pap="eliminar" ${dis}>Eliminar ${n || ""}</button>`}<button class="btn btn--borde btn--ancho" id="no-elegir">Terminar</button></div>`;
+      $("#no-elegir").onclick = () => { seleccion = null; pintarLista(); };
+      $$("[data-pap]", caja).forEach((b) => { b.onclick = async () => { b.disabled = true; if (await papeleraPedidos([...seleccion], b.dataset.pap)) pintar(); else b.disabled = false; }; });
+    };
+    $("#buscar-pedido").addEventListener("input", (e) => { filtroTexto = e.target.value; paginas.buscar = 1; pintarLista(); });
     pintarLista();
+  }
+  async function papeleraPedidos(ids, accion) {
+    const uno = ids.length === 1, cuales = uno ? "este pedido" : `estos ${ids.length} pedidos`;
+    if (accion === "eliminar" && !confirm(`¿Eliminar ${cuales}? ${uno ? "Queda" : "Quedan"} 30 días en la papelera por si se arrepiente.`)) return false;
+    if (accion === "definitivo" && !confirm(`¿Borrar ${cuales} para siempre? Esto no se puede deshacer.`)) return false;
+    try {
+      let hechos = 0;
+      for (let i = 0; i < ids.length; i += 30) hechos += (await enviar("papelera", { ids: ids.slice(i, i + 30), accion })).hechos;
+      // Se cambia aquí mismo: la lista de la base puede tardar hasta un minuto en ponerse al día
+      await cargar().catch(() => {});
+      if (accion !== "restaurar") pedidos = accion === "definitivo" ? pedidos.filter((p) => !ids.includes(p.id)) : pedidos.map((p) => (ids.includes(p.id) ? { ...p, e: "eliminado" } : p));
+      clientes = null;
+      aviso(`${hechos} ${hechos === 1 ? "pedido" : "pedidos"} ${{ eliminar: "en la papelera", restaurar: hechos === 1 ? "restaurado" : "restaurados", definitivo: hechos === 1 ? "borrado" : "borrados" }[accion]}`, 3500);
+      return true;
+    } catch (e) { aviso(e.message, 5000); return false; }
   }
 
   /* ---------- Un pedido ---------- */
@@ -346,8 +429,14 @@
       despachado: `<button class="btn btn--verde btn--ancho" data-etapa="entregado">Marcar como entregado</button><button class="btn btn--borde btn--ancho" data-etapa="por_despachar">Volver a por despachar</button>`,
       entregado: `<button class="btn btn--borde btn--ancho" data-etapa="despachado">Volver a despachado</button>`,
       cancelado: `<button class="btn btn--borde btn--ancho" data-etapa="por_pagar">Reabrir pedido</button>`,
+      eliminado: `<button class="btn btn--azul" data-papelera="restaurar">Restaurar</button><button class="btn btn--rojo" data-papelera="definitivo">Borrar para siempre</button>`,
     }[p.etapa] || "";
+    const manual = p.tipo === "manual";
     vista(`
+      ${p.revisar && p.etapa !== "eliminado" ? `<section class="tarjeta revisar"><h2>Revise este pedido</h2>
+        <p>Se armó leyendo el chat de WhatsApp.${(p.faltan || []).length ? ` <b>Falta: ${esc(p.faltan.join(", "))}.</b>` : " Tiene todos los datos."}</p>
+        <div class="acciones"><button class="btn btn--verde" data-accion="revisado">Los datos están bien</button><button class="btn btn--borde" data-accion="corregir">Corregir</button>
+        ${p.chat && p.etapa === "por_pagar" ? `<button class="btn btn--texto btn--ancho" data-accion="releer">Volver a leer el chat (si el cliente mandó más datos)</button>` : ""}</div></section>` : ""}
       <section class="tarjeta cabeza">
         <div>${etiqueta(p.etapa)} ${p.canal && p.canal !== "web" ? `<span class="etiqueta">${esc(p.canal)}</span>` : ""} ${p.metodo === "paypal" ? `<span class="etiqueta">PayPal</span>` : ""} ${p.metodo === "sistecredito" ? `<span class="etiqueta">Sistecrédito</span>` : ""} ${p.tipo === "contraentrega" ? `<span class="etiqueta">Contraentrega</span>` : ""}</div>
         <h2>${esc(c.nombre || "Sin nombre")}</h2>
@@ -377,7 +466,17 @@
           <div><dt>Destino</dt><dd>${esc(c.destino || [c.direccion, c.ciudad, c.departamento].filter(Boolean).join(", ") || "—")}</dd></div>
           ${d.cliente ? `<div><dt>Compras</dt><dd><a href="#cliente=${encodeURIComponent(c.celular)}">${d.cliente.compras || 0} · ${pesos(d.cliente.comprado)}</a></dd></div>` : ""}
         </dl>
-        ${cel ? `<div class="contacto"><a class="btn btn--wa btn--chico" href="https://wa.me/${cel}" target="_blank" rel="noopener">WhatsApp</a><a class="btn btn--borde btn--chico" href="tel:+${cel}">Llamar</a></div>` : ""}
+        ${cel ? `<div class="acciones"><a class="btn btn--wa" href="https://wa.me/${cel}" target="_blank" rel="noopener">WhatsApp</a><a class="btn btn--borde" href="tel:+${cel}">Llamar</a></div>` : ""}
+        ${p.etapa === "eliminado" ? "" : `<details id="corregir"><summary>Corregir los datos del pedido</summary>
+          <form class="formulario" id="form-corregir">
+            <label>Cliente<input name="nombre" required value="${esc(c.nombre || "")}"></label>
+            <label>Celular<input name="celular" inputmode="tel" value="${esc(c.celular || "")}"></label>
+            <div class="dos"><label>Ciudad<input name="ciudad" value="${esc(c.ciudad || "")}"></label><label>Departamento<input name="departamento" value="${esc(c.departamento || "")}"></label></div>
+            <label>Dirección<input name="direccion" value="${esc(c.direccion || "")}"></label>
+            ${manual ? `<label>Productos (uno por línea)<textarea name="productos" rows="4" required>${esc((p.productos || []).join("\n"))}</textarea></label>
+            <div class="dos"><label>Valor total<input name="total" inputmode="numeric" required value="${esc(p.total || "")}"></label><label>De eso, envío<input name="envio" inputmode="numeric" value="${esc((p.envio && p.envio.valor) || "")}"></label></div>` : `<p class="ayuda">Los productos y valores no se cambian porque el pedido se hizo en la página.</p>`}
+            <button class="btn btn--azul btn--ancho" type="submit">Guardar cambios</button>
+          </form></details>`}
       </section>
 
       <section class="tarjeta">
@@ -412,6 +511,7 @@
         <h2>Historial</h2>
         <ul class="linea-tiempo">${(p.historial || []).slice().reverse().map((x) => `<li>${esc(x.texto)}<small>${fechaHora(x.fecha)}</small></li>`).join("")}</ul>
       </section>
+      ${p.etapa === "eliminado" ? "" : `<button class="btn btn--peligro btn--ancho" data-papelera="eliminar">Eliminar pedido</button>`}
     `);
     const guardar = async (cambios, mensaje) => {
       try {
@@ -425,13 +525,24 @@
       const b = e.target.closest("button");
       if (!b) return;
       if (b.dataset.etapa) return guardar({ etapa: b.dataset.etapa }, `Pedido: ${ETAPAS[b.dataset.etapa]}`);
+      if (b.dataset.papelera) { const ac = b.dataset.papelera; b.disabled = true; papeleraPedidos([p.id], ac).then((bien) => { if (!bien) b.disabled = false; else if (ac === "restaurar") vistaPedido(p.id); else location.hash = `pedidos=${!p.canal || p.canal === "web" ? "web" : "whatsapp"}.${ac === "definitivo" ? "papelera" : "por_despachar"}`; }); return; }
       const a = b.dataset.accion;
+      if (a === "revisado") guardar({ revisado: true }, "Pedido revisado: queda en Por pagar");
+      if (a === "corregir") { $("#corregir").open = true; $("#corregir").scrollIntoView({ block: "center" }); $("#form-corregir").nombre.focus({ preventScroll: true }); }
+      if (a === "releer") pedidoDeChat(b, { pedido: p.id });
       if (a === "despachar") { $("#zona-despacho").hidden = false; $("#campo-guia").focus(); }
       if (a === "pago") { $("#zona-pago").hidden = false; $("#campo-pago-monto").focus(); }
       if (a === "guardar-despacho") guardar({ etapa: "despachado", guia: $("#campo-guia").value, transportadoraGuia: $("#campo-transportadora").value, avisarCliente: $("#campo-avisar").checked }, "Marcado como despachado");
       if (a === "guardar-pago") guardar({ pago: { monto: soloDigitos($("#campo-pago-monto").value), medio: $("#campo-pago-medio").value } }, "Pago registrado");
       if (a === "guardar-costo") guardar({ costo: soloDigitos($("#campo-costo").value) }, "Costo guardado");
       if (a === "guardar-nota" && $("#campo-nota").value.trim()) guardar({ nota: $("#campo-nota").value }, "Nota guardada");
+    };
+    const fc = $("#form-corregir");
+    if (fc) fc.onsubmit = (e) => {
+      e.preventDefault();
+      const f = Object.fromEntries(new FormData(fc));
+      if (manual) { f.total = soloDigitos(f.total); f.envio = soloDigitos(f.envio); }
+      guardar({ datos: f, revisado: true }, "Datos guardados");
     };
     $("#campo-proveedores").onchange = (e) => guardar({ proveedoresPagados: e.target.checked }, e.target.checked ? "Proveedores pagados" : "Proveedores pendientes");
   }
@@ -483,6 +594,24 @@
     };
   }
 
+  /* ---------- Más ---------- */
+  function vistaMas() {
+    titulo("Más");
+    const fila = (href, icono, t, d, n) => `<a class="opcion-mas" href="#${href}"><span class="opcion-mas__icono">${icono}</span><span><b>${t}</b><small>${d}</small></span>${n ? `<span class="etiqueta marca-falta">${n}</span>` : ""}</a>`;
+    vista(`
+      <h2 class="grupo">Tienda</h2>
+      <div class="grupo-mas">
+        ${fila("editar=nuevo", "➕", "Agregar producto", "Fotos, precios y descripción; sale en la página")}
+        ${fila("nuevos", "🏷", "Productos agregados", "Borradores y publicados desde la app")}
+        ${fila("stock", "📦", "Stock", "Cuántas hay de cada medida o color")}
+      </div>
+      <h2 class="grupo">Clientes</h2>
+      <div class="grupo-mas">
+        ${fila("clientes", "👥", "Clientes", "Datos, compras y notas")}
+        ${fila("pqrs", "📨", "Quejas y reclamos", "Peticiones que llegan por la página", pqrAbiertas)}
+      </div>`);
+  }
+
   /* ---------- Clientes ---------- */
   let textoCliente = "";
   async function vistaClientes() {
@@ -492,16 +621,14 @@
       try { clientes = (await api("clientes")).clientes; } catch (e) { vista(`<p class="vacio">${esc(e.message)}</p>`); return; }
     }
     vista(`<div class="buscar"><input type="search" id="buscar-cliente" placeholder="Buscar por nombre, ciudad o celular" value="${esc(textoCliente)}" autocomplete="off"></div><div id="lista-clientes"></div>`);
-    const norm = (t) => String(t || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
     const pintarLista = () => {
       const q = norm(textoCliente);
       const lista = clientes.filter((c) => !q || norm(`${c.n} ${c.ci} ${c.celular}`).includes(q));
-      $("#lista-clientes").innerHTML = lista.length ? `<div class="lista">${lista.slice(0, 200).map((c) => `<a class="item" href="#cliente=${encodeURIComponent(c.celular)}">
+      paginar($("#lista-clientes"), "clientes", lista, (c) => `<a class="item" href="#cliente=${encodeURIComponent(c.celular)}">
         <span><span class="item__nombre">${esc(c.n || c.celular)}</span><br><span class="item__dato">${esc(c.ci || "")}${c.ci ? " · " : ""}última compra ${fecha(c.u)}</span></span>
-        <span><span class="item__valor">${pesos(c.t)}</span><br><span class="etiqueta">${c.co || 0} ${c.co === 1 ? "compra" : "compras"}</span></span></a>`).join("")}</div>`
-        : `<p class="vacio">${clientes.length ? "Ningún cliente coincide." : "Aún no hay clientes. Se crean solos con cada compra pagada."}</p>`;
+        <span><span class="item__valor">${pesos(c.t)}</span><br><span class="etiqueta">${c.co || 0} ${c.co === 1 ? "compra" : "compras"}</span></span></a>`, clientes.length ? "Ningún cliente coincide." : "Aún no hay clientes. Se crean solos con cada compra pagada.");
     };
-    $("#buscar-cliente").addEventListener("input", (e) => { textoCliente = e.target.value; pintarLista(); });
+    $("#buscar-cliente").addEventListener("input", (e) => { textoCliente = e.target.value; paginas.clientes = 1; pintarLista(); });
     pintarLista();
   }
   async function vistaCliente(cel) {
@@ -556,7 +683,7 @@
         <p class="item__dato">Cargue cuántas hay de cada medida o color. Talía y la tienda lo ven en menos de un minuto. Si llega a cero, Talía ofrece hacerlo por encargo. Un producto sin conteo se comporta como siempre.</p>
         ${bajos ? `<p class="item__dato"><b>${bajos} ${bajos === 1 ? "producto está" : "productos están"} con stock bajo.</b></p>` : ""}
       </section>
-      <div class="acciones"><a class="btn btn--azul btn--ancho" href="#editar=nuevo">➕ Crear producto nuevo</a><a class="btn btn--borde btn--ancho" href="#nuevos">Productos creados en la app (borradores y publicados)</a></div>
+      <div class="acciones"><a class="btn btn--azul btn--ancho" href="#editar=nuevo">➕ Agregar producto</a><a class="btn btn--borde btn--ancho" href="#nuevos">Productos agregados desde la app</a></div>
       <div class="lista">${catalogo.map((p) => `<a class="item" href="#producto=${encodeURIComponent(p.id)}">
         <span><span class="item__nombre">${esc(p.nombre)}</span><br><span class="item__dato">${p.opciones.length ? p.opciones.map((o) => `${esc(o.id)}: ${o.stock == null ? "—" : o.stock}`).join(" · ") : ""}</span></span>
         <span>${estadoStock(p)}</span></a>`).join("")}</div>
@@ -638,6 +765,12 @@
       img.src = url;
     });
   }
+  async function subirFoto(id, archivo) {
+    const b = await reducir(archivo);
+    const r = await fetch(`/api/admin/catalogo/foto?producto=${encodeURIComponent(id)}`, { method: "POST", credentials: "same-origin", headers: { "Content-Type": b.type }, body: b });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.ok) throw new Error(d.error || `Error ${r.status}`);
+  }
   async function pintarFotos(id, caja) {
     if (!caja) return;
     let fotos = [];
@@ -662,10 +795,7 @@
       for (const a of archivos) {
         $("#estado-fotos", caja).textContent = `Subiendo ${hechas + 1} de ${archivos.length}…`;
         try {
-          const b = await reducir(a);
-          const r = await fetch(`/api/admin/catalogo/foto?producto=${encodeURIComponent(id)}`, { method: "POST", credentials: "same-origin", headers: { "Content-Type": b.type }, body: b });
-          const d = await r.json().catch(() => ({}));
-          if (!r.ok || !d.ok) throw new Error(d.error || `Error ${r.status}`);
+          await subirFoto(id, a);
           hechas++;
         } catch (err) { aviso(err.message, 5000); }
       }
@@ -678,11 +808,11 @@
   let metaNuevos = null;
   const ESTADO_NUEVO = { borrador: `<span class="etiqueta">Borrador</span>`, publicado: `<span class="etiqueta marca-ok">Publicado</span>`, oculto: `<span class="etiqueta marca-falta">Oculto</span>` };
   async function vistaNuevos() {
-    titulo("Productos nuevos");
+    titulo("Productos agregados");
     vista(`<p class="vacio">Cargando…</p>`);
     let d; try { d = await api("catalogo/nuevos"); metaNuevos = d; } catch (e) { vista(`<p class="vacio">${esc(e.message)}</p>`); return; }
     vista(`
-      <a class="btn btn--azul btn--ancho" href="#editar=nuevo">➕ Crear producto nuevo</a>
+      <a class="btn btn--azul btn--ancho" href="#editar=nuevo">➕ Agregar producto</a>
       ${d.productos.length ? `<div class="lista">${d.productos.map((p) => `<a class="item" href="#editar=${encodeURIComponent(p.id)}">
         <span><span class="item__nombre">${esc(p.datos.nombre)}</span><br><span class="item__dato">${esc(d.tipos[p.datos.tipo] || p.datos.tipo)}${p.foto ? "" : " · sin fotos"}</span></span>
         <span>${ESTADO_NUEVO[p.estado] || esc(p.estado)}</span></a>`).join("")}</div>` : `<p class="vacio">Todavía no ha creado productos desde la app.</p>`}
@@ -698,7 +828,7 @@
   }
   async function vistaEditar(id) {
     const nuevo = id === "nuevo";
-    titulo(nuevo ? "Crear producto" : "Editar producto");
+    titulo(nuevo ? "Agregar producto" : "Editar producto");
     vista(`<p class="vacio">Cargando…</p>`);
     let p = null, estado = "borrador";
     try {
@@ -711,12 +841,19 @@
       <form class="tarjeta" id="form-producto">
         <label>Nombre<input name="nombre" required maxlength="80" value="${esc(d.nombre || "")}" placeholder="Ej: Espuela roja reforzada"></label>
         <label>Tipo de precio<select name="tipo" ${nuevo ? "" : "disabled"}>${Object.entries(M.tipos).map(([k, t]) => `<option value="${k}" ${d.tipo === k ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label>
-        <label>Detalle corto (debajo del nombre)<input name="detalle" maxlength="120" value="${esc(d.detalle || "")}"></label>
-        <label>Descripción<textarea name="descripcion" rows="4" maxlength="1500">${esc(d.descripcion || "")}</textarea></label>
         <div id="campos-tipo"></div>
-        <button class="btn btn--azul btn--ancho" type="submit">${nuevo ? "Crear borrador" : "Guardar cambios"}</button>
+        <div class="con-ia">
+          <label>Cuéntele a la IA cómo es (opcional)<textarea name="notas" rows="2" maxlength="600" placeholder="Ej: metálica, sirve para gallos de 4 libras, la hacemos en el taller"></textarea></label>
+          <button class="btn btn--borde btn--ancho" type="button" id="describir">✨ Escribir la descripción con IA</button>
+        </div>
+        <label>Detalle corto (debajo del nombre)<input name="detalle" maxlength="120" value="${esc(d.detalle || "")}"></label>
+        <label>Descripción<textarea name="descripcion" rows="5" maxlength="1500">${esc(d.descripcion || "")}</textarea></label>
+        ${nuevo ? `<label>Fotos<input type="file" accept="image/*" multiple id="fotos-nuevas"></label>
+        <button class="btn btn--verde btn--ancho" type="submit" value="publicar">Publicar en la página</button>
+        <button class="btn btn--borde btn--ancho" type="submit">Guardar como borrador</button>` : `<button class="btn btn--azul btn--ancho" type="submit">Guardar cambios</button>`}
+        <p class="ayuda" id="avance-producto" role="status"></p>
       </form>
-      ${nuevo ? `<p class="vacio">Después de crear el borrador podrá subir las fotos y publicarlo.</p>` : `
+      ${nuevo ? "" : `
       <section class="tarjeta"><h2>Fotos</h2><div id="fotos-producto"></div></section>
       <section class="tarjeta"><h2>Publicación</h2>
         <p class="item__dato">Al publicar, el producto aparece en la tienda y Talía lo ofrece en menos de un minuto. Necesita al menos una foto.</p>
@@ -724,7 +861,7 @@
           ${estado !== "publicado" ? `<button class="btn btn--verde btn--ancho" data-estado="publicado">Publicar</button>` : `<button class="btn btn--borde" data-estado="oculto">Ocultar</button><a class="btn btn--borde" href="#producto=${encodeURIComponent(id)}">Stock</a>`}
           ${estado === "oculto" ? `<button class="btn btn--borde btn--ancho" data-estado="borrador">Pasar a borrador</button>` : ""}
         </div></section>`}
-      <a class="btn btn--borde btn--ancho" href="#nuevos">← Productos nuevos</a>`);
+      <a class="btn btn--borde btn--ancho" href="#nuevos">← Productos agregados</a>`);
     const f = $("#form-producto");
     const pintarCampos = () => {
       const tipo = f.tipo.value, c = $("#campos-tipo");
@@ -745,8 +882,7 @@
       }
     };
     f.tipo.onchange = pintarCampos; pintarCampos();
-    f.addEventListener("submit", async (e) => {
-      e.preventDefault();
+    const leerDatos = () => {
       const tipo = f.tipo.value, datos = { nombre: f.nombre.value, tipo, detalle: f.detalle.value, descripcion: f.descripcion.value };
       if (tipo === "espuela") {
         Object.assign(datos, { medidas: f.medidas.value, pesoPar: Number(f.pesoPar.value), color: f.color.value, dureza: f.dureza.value, precios: Object.fromEntries(M.niveles.map((n) => [n.id, Number(f["precio_" + n.id].value)])) });
@@ -754,12 +890,38 @@
         if (tipo === "variantes") datos.etiquetaVariante = f.etiquetaVariante.value; else datos.unidad = f.unidad.value;
         datos.variantes = $$(".opcion").map((o) => Object.fromEntries($$("[data-k]", o).map((i) => [i.dataset.k, i.type === "number" ? Number(i.value) : i.value])));
       }
-      const b = $("button[type=submit]", f); b.disabled = true;
+      return datos;
+    };
+    $("#describir").onclick = async (e) => {
+      const b = e.target, t = b.textContent; b.disabled = true; b.textContent = "Escribiendo…";
       try {
-        const r = await enviar("catalogo/nuevo", { id: nuevo ? undefined : id, datos });
-        aviso(nuevo ? "Borrador creado. Ahora suba las fotos." : "Guardado", 3500); catalogo = null; metaNuevos = null;
-        if (nuevo) location.hash = `#editar=${encodeURIComponent(r.id)}`; else vistaEditar(id);
-      } catch (err) { aviso(err.message, 6000); b.disabled = false; }
+        const r = await enviar("catalogo/describir", { id: nuevo ? undefined : id, datos: leerDatos(), notas: f.notas.value });
+        f.descripcion.value = r.descripcion; if (r.detalle) f.detalle.value = r.detalle;
+        aviso("Lista. Léala y corrija lo que haga falta.", 3500);
+      } catch (err) { aviso(err.message, 6000); }
+      b.disabled = false; b.textContent = t;
+    };
+    f.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const publicar = Boolean(e.submitter && e.submitter.value === "publicar");
+      const fotos = nuevo ? [...$("#fotos-nuevas").files] : [];
+      if (publicar && !fotos.length) { aviso("Agregue al menos una foto para publicarlo.", 4000); return; }
+      const botones = $$("button[type=submit]", f), avance = $("#avance-producto");
+      botones.forEach((b) => { b.disabled = true; });
+      let creado = "";
+      try {
+        const r = await enviar("catalogo/nuevo", { id: nuevo ? undefined : id, datos: leerDatos() });
+        catalogo = null; metaNuevos = null;
+        if (!nuevo) { aviso("Guardado"); vistaEditar(id); return; }
+        creado = r.id;
+        for (let i = 0; i < fotos.length; i++) { avance.textContent = `Subiendo foto ${i + 1} de ${fotos.length}…`; await subirFoto(creado, fotos[i]); }
+        if (publicar) { avance.textContent = "Publicando…"; await enviar("catalogo/publicar", { id: creado, estado: "publicado" }); }
+        aviso(publicar ? "¡Publicado! En un minuto está en la página." : "Borrador guardado", 4000);
+      } catch (err) {
+        aviso(creado ? `Quedó guardado como borrador, pero faltó terminar: ${err.message}` : err.message, 7000);
+        botones.forEach((b) => { b.disabled = false; }); avance.textContent = "";
+      }
+      if (creado) location.hash = `#editar=${encodeURIComponent(creado)}`; // ya existe: no se crea dos veces
     });
     if (!nuevo) {
       pintarFotos(id, $("#fotos-producto"));
@@ -775,9 +937,10 @@
     titulo("Nuevo pedido");
     vista(`
       <form class="tarjeta formulario" id="form-nuevo">
-        <p class="ayuda">Para ventas por WhatsApp, llamadas o en el taller. Los pedidos de la página se crean solos.</p>
+        <label>Celular<input name="celular" inputmode="tel" placeholder="3001234567" autocomplete="off"></label>
+        <button class="btn btn--borde btn--ancho" type="button" id="traer-chat">✨ Llenarlo leyendo el chat de WhatsApp</button>
         <label>Cliente<input name="nombre" required autocomplete="off"></label>
-        <div class="dos"><label>Celular<input name="celular" inputmode="tel" placeholder="3001234567"></label><label>Ciudad<input name="ciudad"></label></div>
+        <div class="dos"><label>Ciudad<input name="ciudad"></label><label>Departamento<input name="departamento"></label></div>
         <label>Dirección (opcional)<input name="direccion"></label>
         <label>Productos (uno por línea)<textarea name="productos" rows="4" required placeholder="200 pares espuela acrílica 40 líneas&#10;1 docena cera gruesa"></textarea></label>
         <div class="dos"><label>Valor total<input name="total" inputmode="numeric" required placeholder="850000"></label><label>De eso, envío<input name="envio" inputmode="numeric" placeholder="0"></label></div>
@@ -788,12 +951,19 @@
         <p class="error" id="error-nuevo" role="alert"></p>
         <button class="btn btn--azul btn--ancho" type="submit">Crear pedido</button>
       </form>`);
+    const fn = $("#form-nuevo");
+    $("#traer-chat").onclick = (e) => { if (soloDigitos(fn.celular.value).length < 7) { aviso("Escriba primero el celular del cliente."); fn.celular.focus(); return; } pedidoDeChat(e.target, { celular: fn.celular.value }); };
+    // Cliente conocido: con el celular se llenan solos los datos que estén vacíos
+    fn.celular.onchange = async () => {
+      if (soloDigitos(fn.celular.value).length < 10) return;
+      try { const c = (await api(`cliente?cel=${encodeURIComponent(fn.celular.value)}`)).cliente; for (const k of ["nombre", "ciudad", "departamento", "direccion"]) if (!fn[k].value && c[k]) fn[k].value = c[k]; } catch (x) { /* cliente nuevo */ }
+    };
     $("#form-nuevo").onsubmit = async (e) => {
       e.preventDefault();
       const f = Object.fromEntries(new FormData(e.target));
       try {
         const d = await enviar("nuevo", {
-          cliente: { nombre: f.nombre, celular: f.celular, ciudad: f.ciudad, direccion: f.direccion },
+          cliente: { nombre: f.nombre, celular: f.celular, ciudad: f.ciudad, departamento: f.departamento, direccion: f.direccion },
           productos: f.productos, total: soloDigitos(f.total), envio: soloDigitos(f.envio), etapa: f.etapa, medio: f.medio,
           costo: soloDigitos(f.costo), nota: f.nota, canal: "whatsapp",
         });

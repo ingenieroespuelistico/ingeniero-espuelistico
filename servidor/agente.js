@@ -30,9 +30,10 @@
 
 import { CONOCIMIENTO } from "./agente-conocimiento.js";
 
+import { MODELO_DEFECTO } from "./ia.js";
+
 const ZERNIO = "https://zernio.com/api/v1";
 const ANTHROPIC = "https://api.anthropic.com/v1/messages";
-const MODELO_DEFECTO = "claude-sonnet-5-5";
 const MODELO_VOZ = "@cf/openai/whisper-large-v3-turbo";
 const MODELO_VOZ_NOVA = "@cf/deepgram/nova-3";      // recibe el tipo de archivo: entiende notas de voz OGG/Opus
 const MODELO_VOZ_RESPALDO = "@cf/openai/whisper";    // último intento
@@ -49,6 +50,9 @@ const FOTOS_DIAS = 30;              // una foto ya enviada en el chat no se repi
 const MAX_RESPUESTAS_HORA = 20;     // freno de gasto por chat
 const HISTORIAL = 30;               // mensajes de contexto
 const DIA = 86400;
+const TIPOS_CHAT = ["cedido", "freno", "aviso", "escribio"]; // tarjetas de la pestaña "Por responder" (una por chat)
+// Alexander marca un pedido escribiendo en el chat, desde su celular, un mensaje que empiece así
+export const MARCA_PEDIDO = /^[^\p{L}\p{N}]*pedido\s+(confirmad|registrad|anotad)o(?!\p{L})/iu;
 const AUTOMATICO_MS = 4000;
 export const nombreAgente = (env) => String((env && env.AGENTE_NOMBRE) || "").trim().slice(0, 30) || "Talía"; // variable AGENTE_NOMBRE en Cloudflare          // un mensaje del celular que sale antes de esto tras el cliente es automático (bienvenida/ausencia)
 
@@ -395,10 +399,17 @@ export class ConversacionWA {
     if (accion === "buscar") return J({ ok: true, entrada: digitos(d.tel) ? (await s.get("dir:" + digitos(d.tel))) || null : null });
     const bandeja = (await s.get("bandeja")) || [], ahora = Date.now();
     if (accion === "agregar") {
-      const it = { tipo: txt(d.tipo, 30), cid: txt(d.cid, 80), tel: digitos(d.tel).slice(0, 15), nombre: txt(d.nombre, 80), motivo: txt(d.motivo, 200), resumen: txt(d.resumen, 300), temperatura: txt(d.temperatura, 10),
+      const it = { tipo: txt(d.tipo, 30), cid: txt(d.cid, 80), tel: digitos(d.tel).slice(0, 15), nombre: txt(d.nombre, 80), motivo: txt(d.motivo, 200), resumen: txt(d.resumen, 300), temperatura: txt(d.temperatura, 10), canal: ["messenger", "instagram"].includes(d.canal) ? d.canal : "", // vacío = WhatsApp
         ...(d.eventoId ? { eventoId: txt(d.eventoId, 120), inicio: txt(d.inicio, 40), cuando: txt(d.cuando, 80) } : {}) };
       // Una llamada por cita; los demás, uno abierto por chat y tipo (se actualiza en vez de repetirse)
-      const igual = bandeja.find((x) => x.abierto && (it.eventoId ? x.eventoId === it.eventoId : x.tipo === it.tipo && ((it.cid && x.cid === it.cid) || (it.tel && x.tel === it.tel))));
+      // Los avisos de un mismo chat van en UNA sola tarjeta. "escribio" (el cliente volvió a escribir) no borra el motivo que ya tenía.
+      const delChat = it.cid && TIPOS_CHAT.includes(it.tipo) ? bandeja.find((x) => x.abierto && x.cid === it.cid && TIPOS_CHAT.includes(x.tipo)) : null;
+      if (delChat && it.tipo === "escribio") { it.tipo = delChat.tipo; it.motivo = delChat.motivo; }
+      if (delChat && it.tipo === "aviso" && delChat.tipo !== "aviso" && delChat.tipo !== "escribio") { // un aviso no tapa el motivo por el que se cedió el chat
+        it.tipo = delChat.tipo;
+        if (it.motivo && !delChat.motivo.includes(it.motivo)) it.motivo = `${delChat.motivo} · ${it.motivo}`.slice(0, 200); else it.motivo = delChat.motivo;
+      }
+      const igual = delChat || bandeja.find((x) => x.abierto && (it.eventoId ? x.eventoId === it.eventoId : x.tipo === it.tipo && ((it.cid && x.cid === it.cid) || (it.tel && x.tel === it.tel))));
       if (igual) Object.assign(igual, Object.fromEntries(Object.entries(it).filter(([, v]) => v)), { fecha: new Date(ahora).toISOString() });
       else bandeja.unshift({ id: ahora.toString(36) + Math.random().toString(36).slice(2, 6), fecha: new Date(ahora).toISOString(), abierto: true, ...it });
       await s.put("bandeja", bandeja.slice(0, 300));
@@ -406,9 +417,24 @@ export class ConversacionWA {
     }
     if (accion === "cerrar") {
       let n = 0;
-      for (const x of bandeja) if (x.abierto && ((d.id && x.id === d.id) || (d.eventoId && x.eventoId === d.eventoId))) { x.abierto = false; x.cerrado = new Date(ahora).toISOString(); x.como = txt(d.como, 40) || "resuelto"; n++; }
+      const ids = Array.isArray(d.ids) ? d.ids.map(String) : [];
+      for (const x of bandeja) if (x.abierto && ((d.id && x.id === d.id) || ids.includes(x.id) || (d.chat && x.cid === d.chat && TIPOS_CHAT.includes(x.tipo)) || (d.eventoId && x.eventoId === d.eventoId))) { x.abierto = false; x.cerrado = new Date(ahora).toISOString(); x.como = txt(d.como, 40) || "resuelto"; n++; }
       if (n) await s.put("bandeja", bandeja);
       return J({ ok: true, cerrados: n });
+    }
+    // Pedidos armados desde un chat: un turno por chat (90 s) para que dos avisos juntos no creen el pedido dos veces
+    if (accion === "pedido-turno") {
+      const r = (await s.get("ped:" + d.cid)) || {};
+      if (r.ocupadoHasta > ahora) return J({ ok: false, error: "Ese pedido ya se está armando. Espere un momento." });
+      await s.put("ped:" + d.cid, { ...r, ocupadoHasta: ahora + 90e3 });
+      return J({ ok: true, pedido: r.pedido || "" });
+    }
+    if (accion === "pedido-turno-fin") { await s.put("ped:" + d.cid, { pedido: txt(d.pedido, 30) }); return J({ ok: true }); }
+    if (accion === "enlazar") {
+      let n = 0;
+      for (const x of bandeja) if (x.abierto && x.cid === d.cid && TIPOS_CHAT.includes(x.tipo)) { x.pedido = txt(d.pedido, 30); n++; }
+      if (n) await s.put("bandeja", bandeja);
+      return J({ ok: true });
     }
     if (accion === "listar") {
       let cambio = false; // las llamadas que ya pasaron hace más de 2 h salen solas de la bandeja
@@ -434,6 +460,14 @@ export class ConversacionWA {
     await s.put("humanoHasta", Date.now() + horasHumano(this.env) * 3600e3);
     await s.delete("pendiente"); await s.delete("seguimiento");
     await s.deleteAlarm();
+    // Ya le respondió: el chat sale solo de "Por responder" (las llamadas pendientes no se tocan)
+    const cid = m.conversationId || (ev.conversation || {}).id;
+    await central(this.env, "cerrar", { chat: cid, como: "Alexander respondió" });
+    if (MARCA_PEDIDO.test(textoDe(m)) && modoAgente(this.env) !== "no") {
+      const c = (await s.get("contacto")) || {};
+      await s.put("pedidoDeChat", { cid, cuenta: c.cuenta || (ev.account || {}).accountId, tel: c.tel || digitosTel((ev.conversation || {}).participantId), nombre: c.nombre || (ev.conversation || {}).participantName || "", origen: "marca" });
+      await s.setAlarm(Date.now() + 5000); // en segundo plano: el aviso de Zernio se contesta de una vez
+    }
   }
 
   async entrante(ev) {
@@ -445,12 +479,17 @@ export class ConversacionWA {
     await s.put("ultimoEntrante", tiempoDe(m) || Date.now());
     await central(env, "directorio", { tel: telefonoDe(m, conv), cid, cuenta: (ev.account || {}).accountId || env.ZERNIO_ACCOUNT_ID || (ev.account || {}).id,
       nombre: (m.sender || {}).name || conv.participantName || "", t: tiempoDe(m) || Date.now() });
+    await s.put("contacto", { tel: telefonoDe(m, conv), cuenta: (ev.account || {}).accountId || env.ZERNIO_ACCOUNT_ID || (ev.account || {}).id, nombre: (m.sender || {}).name || conv.participantName || "" });
     if (lista(env.AGENTE_EXCLUIDOS).includes(cid)) return anotar(env, { ...resumenEv(ev), decision: "ignorado: conversación excluida" });
     const marca = md === "prueba" ? { prueba: true, cid } : {};
     if (md === "prueba" && !esDePrueba(env, m, conv)) {
       return anotar(env, { ...resumenEv(ev), decision: "modo prueba: no es un número de prueba", idsRecibidos: idsRemitente(m, conv).map(enmascarar) });
     }
     const hasta = (await s.get("humanoHasta")) || 0;
+    // El chat lo lleva Alexander y el cliente volvió a escribir: aparece en "Por responder" hasta que él conteste (un "ok, gracias" no cuenta)
+    if (hasta > Date.now() && !esAutomatico(m) && ((m.attachments || []).length || !esAcuse(textoDe(m)))) {
+      await central(env, "agregar", { tipo: "escribio", cid, tel: telefonoDe(m, conv), nombre: (m.sender || {}).name || conv.participantName || "", motivo: "volvió a escribir y espera su respuesta" });
+    }
     if (hasta > Date.now()) return anotar(env, { ...resumenEv(ev), ...marca, decision: `en manos de Alexander hasta las ${horaCO(hasta).slice(11)}: el agente no responde aquí todavía` });
     const espera = esperaPara(m);
     await s.put("pendiente", ev);
@@ -461,6 +500,11 @@ export class ConversacionWA {
 
   async alarm() {
     const s = this.state.storage, ev = await s.get("pendiente");
+    const deChat = await s.get("pedidoDeChat");
+    if (deChat) { // Alexander escribió "Pedido confirmado": se arma el pedido leyendo el chat
+      await s.delete("pedidoDeChat");
+      await armarPedido(this.env, deChat);
+    }
     if (ev) {
       await s.delete("pendiente");
       try { await atender(ev, this.env, s); }
@@ -482,6 +526,16 @@ export class ConversacionWA {
     if (seg && !(await s.get("pendiente"))) await s.setAlarm(seg.en);
   }
 }
+
+// Arma el pedido del chat en la app. Si no se puede, queda como pendiente: nunca se pierde en silencio.
+async function armarPedido(env, datos) {
+  const r = H && H.crearPedidoDeChat ? await H.crearPedidoDeChat(env, datos).catch((e) => ({ ok: false, error: String((e && e.message) || e).slice(0, 160) })) : { ok: false, error: "sin conexión con los pedidos" };
+  await anotar(env, { chat: String(datos.cid || "").slice(-6), decision: r.ok ? `pedido ${r.existia ? "que ya estaba" : r.actualizado ? "actualizado" : "creado"} en la app: ${r.pedido.id}` : `no se pudo armar el pedido: ${r.error}` });
+  // Si Talía cedió pero en el chat aún no hay un pedido claro, no se avisa: la tarjeta del chat ya está en "Por responder"
+  if (!r.ok && !(r.sinPedido && datos.origen === "talia")) await central(env, "agregar", { tipo: "aviso", cid: datos.cid, tel: datos.tel, nombre: datos.nombre, motivo: `Pedido sin crear en la app: ${r.error}` });
+  return r;
+}
+const digitosTel = (v) => (/^\+?\d{7,15}$/.test(String(v || "").replace(/[\s-]/g, "")) ? digitos(v) : "");
 
 /* ---------------- 3. Responder ---------------- */
 async function atender(ev, env, s, opciones = {}) {
@@ -746,6 +800,10 @@ ${esSeguimiento ? `SEGUIMIENTO: el cliente no ha vuelto a escribir desde tu últ
     // CRM central (otro módulo): si existe, se le pasa la ficha del contacto
     if (H.registrarContacto) await H.registrarContacto(env, { tel, cid, nombre: perfil.nombre || "", pais: perfil.pais || "", resumen: perfil.resumen, temperatura: perfil.temperatura || "", idioma, productos: pedidas, humano: Boolean(decision.ceder) }).catch((e) => console.log("CRM", e && e.message));
   }
+  // El cliente confirmó la compra: el pedido se crea solo en la app (nombre, celular, ciudad, dirección, productos y total)
+  if (!esSeguimiento && (decision.pedido_confirmado || (decision.ceder && /va a pagar/i.test(decision.motivo_cesion || "")))) {
+    await armarPedido(env, { cid, cuenta, tel, nombre, origen: "talia", hist });
+  }
 }
 
 // ---- Seguimiento: apagado salvo AGENTE_SEGUIMIENTO = "si" ----
@@ -813,7 +871,16 @@ export function lineaHistorial(x, c = {}) {
   return `[${horaCO(tiempoDe(x))}] ${quien}: ${[cita, adj, t].filter(Boolean).join(" ").slice(0, 700)}`;
 }
 
-async function leerHistorial(env, cid, cuenta) {
+// Pasa a texto los últimos audios del chat (cliente y negocio) antes de leer un pedido
+export async function transcribirHistorial(env, hist, cuenta) {
+  const conAudio = hist.filter((x) => !x.transcripcion && (x.attachments || []).some(esAudio)).slice(-6);
+  await Promise.all(conAudio.map(async (x) => {
+    const r = await transcribir(env, x.attachments.find(esAudio), cuenta).catch(() => null);
+    if (r && r.texto) x.transcripcion = r.texto;
+  }));
+}
+
+export async function leerHistorial(env, cid, cuenta) {
   const u = `${ZERNIO}/inbox/conversations/${encodeURIComponent(cid)}/messages?accountId=${encodeURIComponent(cuenta || "")}&limit=${HISTORIAL + 10}&sortOrder=desc`;
   const r = await fetch(u, { headers: { Authorization: `Bearer ${env.ZERNIO_API_KEY}` }, signal: AbortSignal.timeout(12000) });
   if (!r.ok) throw new Error("Zernio historial " + r.status);
@@ -1091,6 +1158,7 @@ const HERRAMIENTAS = [
       seguimiento: { type: "boolean", description: "true si la venta quedó abierta (le diste opciones, precios o una cotización y falta que el cliente decida) y vale la pena retomarla si no vuelve a escribir. false si cediste, agendaste, ya compró o dijo que no" },
       fotos: { type: "array", items: { type: "string" }, description: "ids de productos cuya foto enviar después del mensaje (máximo 4). No incluyas las ya enviadas en este chat" },
       reenviar_fotos: { type: "boolean", description: "true solo si el cliente pide ver otra vez fotos que ya se le enviaron" },
+      pedido_confirmado: { type: "boolean", description: "true SOLO cuando el cliente ya confirmó que compra (producto y cantidad definidos) y vas a ceder: el sistema crea el pedido en la app leyendo este chat. false si aún le estás pidiendo datos o solo cotiza" },
       ceder: { type: "boolean" }, motivo_cesion: { type: "string" },
       avisar: { type: "boolean" }, motivo_aviso: { type: "string" },
       resumen: { type: "string", description: "Una línea para Alexander: qué quiere el cliente (producto, cantidad aproximada, ciudad) y en qué va" },

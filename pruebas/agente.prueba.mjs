@@ -1597,4 +1597,86 @@ await prueba("seguimiento: apagado por defecto; encendido, retoma una vez dentro
   assert.equal(await chat(env2).st.get("seguimiento"), undefined);
 });
 
+/* ---------- App organizada: pedidos desde el chat, bandeja que se limpia sola y papelera ---------- */
+const ficha = (input) => usoHerramienta("tped", "pedido", { hay_pedido: true, ...input });
+const FICHA_OK = { nombre: "Pedro Pérez", ciudad: "Neiva", departamento: "Huila", direccion: "Calle 5 # 3-21", envio_cop: 15000,
+  productos: [{ texto: "24 pares espuela acrílica 40 líneas en bolsa", cantidad: 24, producto: "acrilica", medida: 40, presentacion: "bolsa" }] };
+const delCliente = (t, hace = 0) => ({ id: "c" + (++nEv), direction: "incoming", message: t, sentAt: new Date(Date.now() - hace).toISOString() });
+const deAlexander = (env, t) => webhook(env, evento("message.sent", { id: "w" + (++nEv), text: t, sentVia: "whatsapp_business_app", metadata: { source: "whatsapp_business_app" }, sentAt: new Date(Date.now() + 60e3).toISOString() }));
+const pedidosDe = async (env) => (await app(env, "inicio")).pedidos;
+
+await prueba("Talía: cliente que confirma → el pedido se crea solo, por pagar y por revisar, con el precio de la tienda", async () => {
+  const env = nuevoEnv({ ADMIN_CLAVE: "clave-app" });
+  historial = [delCliente("listo, mándeme los 24 pares. Pedro Pérez, Calle 5 # 3-21, Neiva")];
+  guion = [responder({ mensaje: "Listo don Pedro, ya le paso su pedido a mi jefe Alexander.", ceder: true, motivo_cesion: "va a pagar", pedido_confirmado: true, resumen: "24 pares" }), ficha(FICHA_OK)];
+  await webhook(env, evento("message.received", { text: historial[0].message, sender: { phoneNumber: "+" + TEL }, sentAt: historial[0].sentAt }));
+  await chat(env).obj.alarm();
+  const [r, ...otros] = await pedidosDe(env);
+  assert.equal(otros.length, 0); assert.equal(r.e, "por_pagar"); assert.equal(r.rv, 1); assert.equal(r.ca, "whatsapp"); assert.equal(r.c, "+" + TEL);
+  const p = await pedidoGuardado(env, r.id);
+  const tienda = (await ejecutar("cotizar_productos", { lineas: FICHA_OK.productos }, env)).subtotal_cop;
+  assert.equal(p.subtotal, tienda); assert.equal(p.total, tienda + 15000); assert.deepEqual(p.faltan, []); assert.equal(p.pagos.length, 0);
+  const it = (await app(env, "inicio")).bandeja[0];
+  assert.equal(it.motivo, "va a pagar"); assert.equal(it.pedido, r.id, "la tarjeta del chat enlaza el pedido");
+  assert.ok(telegrams().some((t) => /Pedido nuevo de WhatsApp/.test(t)));
+});
+
+await prueba("Alexander escribe «Pedido confirmado»: se crea una vez; si lo repite, se actualiza; si ya lo revisó, no se toca", async () => {
+  const env = nuevoEnv({ ADMIN_CLAVE: "clave-app" });
+  historial = [delCliente("24 pares de la amarilla en 40", 3600e3)];
+  await webhook(env, evento("message.received", { text: "hola", sender: { phoneNumber: "+" + TEL }, sentAt: new Date(Date.now() - 60e3).toISOString() }));
+  await deAlexander(env, "Con gusto, el pedido confirmado lo despacho mañana"); // no EMPIEZA por la marca
+  assert.equal(await chat(env).st.get("pedidoDeChat"), undefined);
+  await deAlexander(env, "✅ Pedido confirmado");
+  guion = [ficha({ ...FICHA_OK, direccion: "", total_productos_cop: 100000 })];
+  await chat(env).obj.alarm();
+  let l = await pedidosDe(env); assert.equal(l.length, 1); assert.equal(l[0].fa, 1);
+  assert.equal((await pedidoGuardado(env, l[0].id)).total, 115000, "vale el precio que acordó el negocio");
+  await deAlexander(env, "Pedido confirmado."); guion = [ficha(FICHA_OK)]; await chat(env).obj.alarm();
+  l = await pedidosDe(env); assert.equal(l.length, 1, "no se duplica"); assert.equal(l[0].fa, undefined);
+  assert.equal((await app(env, "pedido", { id: l[0].id, cambios: { datos: { nombre: "Pedro P.", total: 90000, envio: 10000 }, revisado: true } })).ok, true);
+  await deAlexander(env, "Pedido confirmado"); await chat(env).obj.alarm();
+  const p = await pedidoGuardado(env, l[0].id);
+  assert.equal(p.total, 90000); assert.equal(p.subtotal, 80000); assert.equal(p.cliente.nombre, "Pedro P."); assert.equal((await pedidosDe(env)).length, 1);
+});
+
+await prueba("«Pedido confirmado» sin pedido claro en el chat: no inventa, queda en Por responder", async () => {
+  const env = nuevoEnv({ ADMIN_CLAVE: "clave-app" });
+  historial = [delCliente("buenas")];
+  await deAlexander(env, "Pedido confirmado"); guion = [ficha({ hay_pedido: false, productos: [] })]; await chat(env).obj.alarm();
+  const ini = await app(env, "inicio"); assert.equal(ini.pedidos.length, 0); assert.match(ini.bandeja[0].motivo, /Pedido sin crear/);
+});
+
+await prueba("Por responder se limpia sola: sale cuando Alexander contesta y vuelve si el cliente escribe otra vez (no con un «gracias»)", async () => {
+  const env = nuevoEnv({ ADMIN_CLAVE: "clave-app" });
+  historial = [delCliente("quiero descuento")];
+  guion = [responder({ mensaje: "Ya le paso con mi jefe Alexander.", ceder: true, motivo_cesion: "quiere negociar" })];
+  await webhook(env, evento("message.received", { text: "quiero descuento", sender: { phoneNumber: "+" + TEL }, sentAt: historial[0].sentAt }));
+  await chat(env).obj.alarm();
+  const bandeja = async () => (await app(env, "inicio")).bandeja;
+  const entra = (t) => webhook(env, evento("message.received", { text: t, sender: { phoneNumber: "+" + TEL } }));
+  await entra("me responde?");
+  let b = await bandeja(); assert.equal(b.length, 1, "una sola tarjeta por chat"); assert.equal(b[0].motivo, "quiere negociar");
+  await deAlexander(env, "Hola, le dejo a 5.000"); assert.equal((await bandeja()).length, 0);
+  await entra("gracias"); assert.equal((await bandeja()).length, 0);
+  await entra("y el envío a Pasto?"); b = await bandeja(); assert.equal(b.length, 1); assert.equal(b[0].tipo, "escribio");
+  assert.equal((await app(env, "pendientes-listos", { ids: [b[0].id] })).ok, true); assert.equal((await bandeja()).length, 0);
+});
+
+await prueba("papelera: eliminar descuenta la compra del cliente, restaurar la devuelve y borrar del todo exige pasar por la papelera", async () => {
+  const env = nuevoEnv({ ADMIN_CLAVE: "clave-app" });
+  const { pedido } = await app(env, "nuevo", { cliente: { nombre: "Ana", celular: TEL }, productos: "12 pares", total: 80000, etapa: "por_despachar" });
+  const compras = async () => (await app(env, "clientes")).clientes[0].co;
+  const pap = (accion) => app(env, "papelera", { ids: [pedido.id], accion });
+  assert.equal(await compras(), 1);
+  assert.equal((await pap("definitivo")).ok, false);
+  assert.equal((await pap("eliminar")).hechos, 1); assert.equal(await compras(), 0); assert.equal((await pedidosDe(env))[0].e, "eliminado");
+  assert.equal((await app(env, "pedido", { id: pedido.id, cambios: { etapa: "entregado" } })).ok, false);
+  await pap("restaurar"); assert.equal(await compras(), 1); assert.equal((await pedidosDe(env))[0].e, "por_despachar");
+  // Corregir un pedido pagado no cuenta la compra dos veces
+  await app(env, "pedido", { id: pedido.id, cambios: { datos: { total: 95000 } } });
+  const c = (await app(env, "clientes")).clientes[0]; assert.equal(c.co, 1); assert.equal(c.t, 95000);
+  await pap("eliminar"); await pap("definitivo"); assert.equal((await pedidosDe(env)).length, 0);
+});
+
 console.log(`\n${pasaron} pruebas pasaron`);

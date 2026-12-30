@@ -19,7 +19,10 @@ export const ETAPAS = {
   devuelto: "Pago devuelto",
   contracargo: "Contracargo",
   cancelado: "Cancelado",
+  eliminado: "En la papelera",
 };
+const DIAS_PAPELERA = 30;
+const ETAPAS_PAGADAS = ["por_despachar", "despachado", "entregado"];
 
 // Recuperación de carritos: cuánto esperar antes de avisar y hasta cuándo vale la pena (el enlace de pago vence a las 48 h)
 export const RECUPERACION = { esperarMinutos: 60, maximoHoras: 40 };
@@ -43,6 +46,8 @@ function resumenPedido(p) {
     m: p.moneda === "USD" ? "USD" : undefined,
     pa: p.pagadoEn || undefined,
     g: p.guia ? 1 : 0,
+    rv: p.revisar ? 1 : undefined,                      // armado desde un chat: falta que Alexander lo revise
+    fa: p.revisar && (p.faltan || []).length ? p.faltan.length : undefined,
   };
 }
 
@@ -50,7 +55,51 @@ export async function guardarPedido(env, p) {
   const opciones = { metadata: resumenPedido(p) };
   // Los pedidos que nunca se pagaron se borran solos a los 120 días; los pagados se guardan siempre
   if (p.etapa === "por_pagar" || p.etapa === "vencido") opciones.expirationTtl = 120 * DIA;
+  if (p.etapa === "eliminado") opciones.expirationTtl = DIAS_PAPELERA * DIA;
   await env.PEDIDOS.put(`pedido:${p.id}`, JSON.stringify(p), opciones);
+}
+
+/* ---------------- Papelera ---------------- */
+// Eliminar manda el pedido a la papelera (30 días); de ahí se puede restaurar o borrar del todo.
+export async function eliminarPedido(env, id) {
+  const p = await leerPedido(env, id);
+  if (!p) return { ok: false, error: "No encontramos ese pedido" };
+  if (p.etapa === "eliminado") return { ok: true };
+  if (ETAPAS_PAGADAS.includes(p.etapa)) await descontarCliente(env, p);
+  p.etapaAntes = p.etapa; p.etapa = "eliminado";
+  p.historial = [...(p.historial || []), { fecha: ahoraISO(), texto: `Enviado a la papelera (estaba en «${ETAPAS[p.etapaAntes] || p.etapaAntes}»)` }].slice(-200);
+  await guardarPedido(env, p);
+  await env.PEDIDOS.delete(`abierto:${id}`); // ya no se avisa como carrito sin pagar
+  return { ok: true };
+}
+export async function restaurarPedido(env, id) {
+  const p = await leerPedido(env, id);
+  if (!p) return { ok: false, error: "No encontramos ese pedido" };
+  if (p.etapa !== "eliminado") return { ok: true };
+  p.etapa = p.etapaAntes || "por_pagar"; delete p.etapaAntes;
+  p.historial = [...(p.historial || []), { fecha: ahoraISO(), texto: `Restaurado de la papelera → ${ETAPAS[p.etapa]}` }].slice(-200);
+  await guardarPedido(env, p);
+  if (ETAPAS_PAGADAS.includes(p.etapa)) await registrarCliente(env, p);
+  return { ok: true };
+}
+export async function borrarDelTodo(env, id) {
+  const p = await leerPedido(env, id);
+  if (!p) return { ok: true };
+  if (p.etapa !== "eliminado") return { ok: false, error: "Primero mándelo a la papelera" };
+  await env.PEDIDOS.delete(`pedido:${id}`);
+  return { ok: true };
+}
+// Le quita la compra a la ficha del cliente (lo contrario de registrarCliente)
+export async function descontarCliente(env, p) {
+  const cel = p.cliente && p.cliente.celular;
+  const c = cel ? await leerCliente(env, cel) : null;
+  if (!c || !(c.pedidos || []).includes(p.id)) return;
+  c.pedidos = c.pedidos.filter((x) => x !== p.id);
+  c.compras = Math.max(0, (c.compras || 0) - 1);
+  c.comprado = Math.max(0, (c.comprado || 0) - Number(p.valorPedido || p.total || 0));
+  await env.PEDIDOS.put(`cliente:${cel}`, JSON.stringify(c), {
+    metadata: { n: String(c.nombre || "").slice(0, 40), ci: String(c.ciudad || "").slice(0, 30), u: c.ultima, co: c.compras, t: c.comprado },
+  });
 }
 
 // Pedido recién creado en la página (antes de pagar)
@@ -76,7 +125,7 @@ function pedidoDesdePago(pago) {
 
 // Cómo cambia la etapa del pedido según el estado del pago en Mercado Pago
 function etapaTrasPago(actual, estadoPago) {
-  if (estadoPago === "approved") return ["por_pagar", "vencido", undefined].includes(actual) ? "por_despachar" : actual;
+  if (estadoPago === "approved") return ["por_pagar", "vencido", "eliminado", undefined].includes(actual) ? "por_despachar" : actual;
   if (estadoPago === "cancelled") return actual === "por_pagar" ? "vencido" : actual;
   if (estadoPago === "refunded") return "devuelto";
   if (estadoPago === "charged_back") return "contracargo";
