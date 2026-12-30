@@ -22,7 +22,9 @@
     "binding": "ASSETS",
     // Solo /api/... (y los videos y audios, para que el iPhone pueda adelantarlos) pasan por el servidor;
     // todo lo demás se sirve directo (gratis e ilimitado)
-    "run_worker_first": ["/api/*", "/fotos/taller/*", "/fotos/p/*", "/resenas/*"]
+    "run_worker_first": ["/api/*", "/fotos/taller/*", "/fotos/p/*", "/resenas/*",
+      // Páginas con datos de productos: si algo se cambió desde la app, el servidor las arma con lo nuevo (paginas-vivas.js)
+      "/productos/*", "/catalogo", "/espuelas-por-mayor", "/accesorios-para-gallos", "/guias/*", "/catalogo-meta.csv"]
   },
   // Base de pedidos y clientes (espacio KV "ie_pedidos")
   "kv_namespaces": [{ "binding": "PEDIDOS", "id": "f0afa9fa377c4c6fae242f1f57aac709" }],

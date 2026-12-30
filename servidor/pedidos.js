@@ -22,7 +22,7 @@ export const ETAPAS = {
   eliminado: "En la papelera",
 };
 const DIAS_PAPELERA = 30;
-const ETAPAS_PAGADAS = ["por_despachar", "despachado", "entregado"];
+export const ETAPAS_PAGADAS = ["por_despachar", "despachado", "entregado"];
 
 // Recuperación de carritos: cuánto esperar antes de avisar y hasta cuándo vale la pena (el enlace de pago vence a las 48 h)
 export const RECUPERACION = { esperarMinutos: 60, maximoHoras: 40 };
@@ -46,17 +46,24 @@ function resumenPedido(p) {
     m: p.moneda === "USD" ? "USD" : undefined,
     pa: p.pagadoEn || undefined,
     g: p.guia ? 1 : 0,
+    ds: !p.desglose ? undefined : !(p.desgloseFalta || []).length ? 1 : (p.lineas || []).length ? 2 : 3, // desglose de costos: completo, faltan costos o faltan los productos
     rv: p.revisar ? 1 : undefined,                      // armado desde un chat: falta que Alexander lo revise
     fa: p.revisar && (p.faltan || []).length ? p.faltan.length : undefined,
   };
 }
 
+// El manejo de dinero (dinero.js) se conecta aquí: arma los costos antes de guardar y pone al día las cuentas después.
+// Si falla, el pedido se guarda igual; la app vuelve a intentar las cuentas al abrir Dinero.
+let cuentas = null;
+export const conectarCuentas = (c) => { cuentas = c; };
 export async function guardarPedido(env, p) {
+  if (cuentas) await cuentas.costear(env, p).catch((e) => console.error("costos", p.id, e && e.message));
   const opciones = { metadata: resumenPedido(p) };
   // Los pedidos que nunca se pagaron se borran solos a los 120 días; los pagados se guardan siempre
   if (p.etapa === "por_pagar" || p.etapa === "vencido") opciones.expirationTtl = 120 * DIA;
   if (p.etapa === "eliminado") opciones.expirationTtl = DIAS_PAPELERA * DIA;
   await env.PEDIDOS.put(`pedido:${p.id}`, JSON.stringify(p), opciones);
+  if (cuentas) await cuentas.sincronizar(env, p).catch((e) => console.error("cuentas", p.id, e && e.message));
 }
 
 /* ---------------- Papelera ---------------- */

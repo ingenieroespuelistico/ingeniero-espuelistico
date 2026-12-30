@@ -89,6 +89,13 @@ const ESQUEMA = [
      creado INTEGER NOT NULL,
      actualizado INTEGER NOT NULL
    )`,
+  // Cambios hechos desde la app a los productos que ya venían en la página (nombre, textos, medidas, precios).
+  // Se guarda la ficha completa y se pone encima de la del archivo; si se borra la fila, vuelve la original.
+  `CREATE TABLE IF NOT EXISTS productos_cambios (
+     id TEXT PRIMARY KEY,
+     datos TEXT NOT NULL,
+     actualizado INTEGER NOT NULL
+   )`,
   `CREATE INDEX IF NOT EXISTS interacciones_tel ON interacciones (tel, fecha)`,
   `CREATE TABLE IF NOT EXISTS seguimientos (
      id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -104,7 +111,7 @@ const ESTADOS = ["publicado", "oculto"];
 const MOTIVOS = ["conteo", "produccion", "venta", "devolucion", "ajuste"];
 
 let esquemaListo = null; // una vez por instancia del Worker
-async function base(env) {
+export async function base(env) {
   const db = env && env.CENTRAL;
   if (!db) return null;
   if (!esquemaListo) esquemaListo = db.batch(ESQUEMA.map((s) => db.prepare(s))).catch((e) => { esquemaListo = null; throw e; });
@@ -136,14 +143,15 @@ async function estadoActual(env) {
   if (cache && Date.now() - cache.t < CACHE_MS) return cache.v;
   const db = await base(env);
   if (!db) return null;
-  const [prods, exis, fotos, nuevos] = await db.batch([
+  const [prods, exis, fotos, nuevos, cambios] = await db.batch([
     db.prepare("SELECT id, estado, encargo_dias FROM productos"),
     db.prepare("SELECT producto_id, opcion, stock, umbral FROM existencias"),
     db.prepare("SELECT producto_id, url FROM fotos ORDER BY producto_id, orden, id"),
     db.prepare("SELECT id, datos FROM productos_nuevos WHERE estado = 'publicado' ORDER BY orden, creado"),
+    db.prepare("SELECT id, datos, actualizado FROM productos_cambios"),
   ]);
-  const v = { productos: new Map(), existencias: new Map(), fotos: new Map() };
-  sincronizar(nuevos.results);
+  const v = { productos: new Map(), existencias: new Map(), fotos: new Map(), cambio: Math.max(0, ...cambios.results.map((c) => c.actualizado)) };
+  sincronizar(nuevos.results, cambios.results);
   for (const r of prods.results) v.productos.set(r.id, r);
   for (const r of exis.results) { if (!v.existencias.has(r.producto_id)) v.existencias.set(r.producto_id, []); v.existencias.get(r.producto_id).push(r); }
   for (const r of fotos.results) { if (!v.fotos.has(r.producto_id)) v.fotos.set(r.producto_id, []); v.fotos.get(r.producto_id).push(r.url); }
@@ -154,16 +162,39 @@ const olvidar = () => { cache = null; };
 
 // Los productos publicados desde la app se agregan a la MISMA lista que usa el cálculo de precios
 // (Tienda.PRODUCTOS), así el servidor cobra, cotiza y valida pedidos de productos nuevos igual que de los fijos.
-function sincronizar(filas) {
+// Los cambios a los productos de siempre también se ponen en esa lista (guardando la ficha original).
+const originales = new Map();
+const recordarOriginales = () => { for (const p of (H.Tienda && H.Tienda.PRODUCTOS) || []) if (!p.dinamico && !p.editado) originales.set(p.id, p); };
+export const fichaOriginal = (id) => { recordarOriginales(); return originales.get(id) || null; };
+const slugDe = (p) => p.slug || slug(p.nombre);
+function sincronizar(filas, cambios) {
   const lista = H.Tienda && H.Tienda.PRODUCTOS;
   if (!lista) return;
   for (let i = lista.length - 1; i >= 0; i--) if (lista[i].dinamico) lista.splice(i, 1);
+  recordarOriginales();
+  const porId = new Map((cambios || []).map((c) => [c.id, c.datos]));
+  lista.forEach((p, i) => {
+    const o = originales.get(p.id);
+    if (!o) return;
+    let d = null;
+    try { d = porId.has(p.id) ? JSON.parse(porId.get(p.id)) : null; } catch { /* fila dañada: queda la original */ }
+    // La dirección de su página (slug) no cambia aunque cambie el nombre: Google y los enlaces viejos siguen sirviendo
+    lista[i] = d ? { ...o, ...d, id: o.id, tipo: o.tipo, slug: slugDe(o), editado: true } : o;
+  });
   for (const f of filas || []) {
     try { const d = JSON.parse(f.datos); if (!lista.some((p) => p.id === d.id)) lista.push({ ...d, id: f.id, dinamico: true }); } catch { /* fila dañada: se ignora */ }
   }
 }
 // Pone al día la lista de productos (con caché de 60 s). Se llama antes de atender /api/*.
 export async function actualizarProductos(env) { try { await estadoActual(env); } catch (e) { console.error("catálogo en vivo", e && e.message); } }
+
+// Qué cambió en los productos de siempre (para armar en vivo sus páginas). null = nada: sirven los archivos publicados.
+export async function cambiosTienda(env) {
+  const est = await estadoActual(env);
+  if (!est) return null;
+  const fotos = [...est.fotos.entries()].filter(([id]) => esFijo(id));
+  return est.cambio || fotos.length ? { fotos, fecha: est.cambio || Date.now() } : null;
+}
 
 // Mezcla un producto del catálogo fijo con lo que dice la base
 function mezclar(p, est) {
@@ -330,7 +361,7 @@ export function validarProducto(d = {}, id) {
   const nombre = texto(d.nombre, 80);
   if (nombre.length < 3) e.push("Escriba el nombre del producto.");
   const tipo = d.tipo;
-  if (!TIPOS_NUEVOS[tipo]) e.push("Elija el tipo de precio.");
+  if (!TIPOS_NUEVOS[tipo] && !(tipo === "patapioja" && id === "patapioja")) e.push("Elija el tipo de precio.");
   const p = { id, tipo, nombre, detalle: texto(d.detalle, 120), descripcion: texto(d.descripcion, 1500), dureza: texto(d.dureza, 30) || "—" };
   if (tipo === "espuela") {
     const pulg = T.PULGADAS || {};
@@ -345,6 +376,26 @@ export function validarProducto(d = {}, id) {
     p.precios = {};
     const valores = niveles.map((n) => { const v = Number((d.precios || {})[n.id]); p.precios[n.id] = v; if (!precioOk(v)) e.push(`Precio ${n.nombre.toLowerCase()} no válido (escriba 4000, no 4.000).`); return v; });
     for (let i = 1; i < valores.length; i++) if (valores[i] > valores[i - 1]) { e.push("El precio por par debe bajar (o quedar igual) con la cantidad."); break; }
+  } else if (tipo === "patapioja") {
+    p.pesoPar = Number(d.pesoPar);
+    if (!(p.pesoPar > 0 && p.pesoPar <= 100)) e.push("El peso por par debe estar entre 0,1 y 100 gramos.");
+    const vistos = new Set();
+    p.colores = (Array.isArray(d.colores) ? d.colores : []).slice(0, 20).map((c, i) => {
+      const x = { id: slug(c && c.id) || slug(c && c.nombre) || String(i + 1), nombre: texto(c && c.nombre, 40) }, nota = texto(c && c.nota, 80);
+      if (!x.nombre) e.push(`El color ${i + 1} no tiene nombre.`);
+      if (vistos.has(x.id)) e.push(`El color ${x.nombre} está repetido.`);
+      vistos.add(x.id); if (nota) x.nota = nota;
+      return x;
+    });
+    if (!p.colores.length) e.push("Agregue al menos un color.");
+    p.tramos = (Array.isArray(d.tramos) ? d.tramos : []).slice(0, 10).map((t) => ({ desde: Number(t && t.desde), precio: Number(t && t.precio) })).sort((a, b) => a.desde - b.desde);
+    if (!p.tramos.length) e.push("Agregue al menos un precio.");
+    p.tramos.forEach((t, i) => {
+      if (!Number.isInteger(t.desde) || t.desde < 1) e.push("La cantidad desde la que aplica cada precio debe ser un número entero.");
+      if (!precioOk(t.precio)) e.push(`Precio no válido desde ${t.desde} pares.`);
+      if (i && t.desde === p.tramos[i - 1].desde) e.push(`Hay dos precios desde ${t.desde} pares.`);
+      if (i && t.precio > p.tramos[i - 1].precio) e.push("El precio por par debe bajar (o quedar igual) con la cantidad.");
+    });
   } else if (tipo === "variantes" || tipo === "unidad-docena") {
     if (tipo === "variantes") p.etiquetaVariante = texto(d.etiquetaVariante, 30) || "Opción";
     else p.unidad = d.unidad === "barra" ? "barra" : "par"; // la tienda solo sabe mostrar "par" o "barra"
@@ -374,10 +425,30 @@ async function leerNuevo(db, id) {
   const f = await db.prepare("SELECT * FROM productos_nuevos WHERE id = ?").bind(id).first();
   return f ? { ...f, datos: JSON.parse(f.datos) } : null;
 }
+// Cambia un producto de los que ya venían en la página
+async function guardarCambio(env, db, id, datos) {
+  const o = fichaOriginal(id);
+  const r = validarProducto({ ...datos, tipo: o.tipo }, id);
+  if (r.errores) return { ok: false, error: r.errores.join(" ") };
+  await db.prepare("INSERT INTO productos_cambios (id, datos, actualizado) VALUES (?1, ?2, ?3) ON CONFLICT (id) DO UPDATE SET datos = ?2, actualizado = ?3").bind(id, JSON.stringify(r.producto), Date.now()).run();
+  olvidar();
+  await actualizarProductos(env);
+  return { ok: true, id, producto: r.producto, estado: "publicado", fijo: true };
+}
+export async function restaurarOriginal(env, id) {
+  const db = await base(env);
+  if (!db) return { ok: false, error: "Falta conectar la base del catálogo (D1)." };
+  if (!esFijo(id)) return { ok: false, error: "Ese producto se creó en la app: no tiene datos originales." };
+  await db.prepare("DELETE FROM productos_cambios WHERE id = ?").bind(id).run();
+  olvidar();
+  await actualizarProductos(env);
+  return { ok: true, id };
+}
 export async function guardarNuevo(env, { id, datos }) {
   const db = await base(env);
   if (!db) return { ok: false, error: "Falta conectar la base del catálogo (D1)." };
   let previo = null;
+  if (id && esFijo(id)) return guardarCambio(env, db, id, datos);
   if (id) { previo = await leerNuevo(db, id); if (!previo) return { ok: false, error: "No encontramos ese producto." }; }
   else {
     id = slug(datos && datos.nombre);
@@ -429,7 +500,7 @@ export async function describirProducto(env, { id, datos = {}, notas } = {}) {
     opciones.length && `Opciones: ${opciones.join(", ")}`, datos.descripcion && `Descripción actual (mejórela): ${texto(datos.descripcion, 1500)}`].filter(Boolean).join("\n");
   let foto = null;
   const db = id ? await base(env) : null;
-  if (db) foto = await db.prepare("SELECT url FROM fotos WHERE producto_id = ? ORDER BY orden, id LIMIT 1").bind(String(id)).first();
+  if (db) foto = (await fotosDe(db, String(id)))[0] || null;
   const ejemplos = productosFijos().filter((p) => !p.dinamico && p.descripcion).slice(0, 3).map((p) => `- ${p.nombre}: ${p.descripcion}`).join("\n");
   const pedir = (conFoto) => llenarFicha(env, { ficha: FICHA_TEXTO, maximo: 700,
     sistema: `Escribe los textos de producto de la tienda Ingeniero Espuelístico (taller de Ibagué, Colombia; espuelas para gallos y accesorios). Español de Colombia, claro, concreto y vendedor sin exagerar.
@@ -448,7 +519,27 @@ ${ejemplos}`,
 const TIPOS_FOTO = { "image/webp": "webp", "image/jpeg": "jpg", "image/png": "png" };
 export const MAX_FOTO = 4 * 1024 * 1024;
 const existeProducto = async (db, id) => esFijo(id) || Boolean(await leerNuevo(db, id));
-export async function subirFoto(env, producto, tipo, cuerpo) {
+export const MAX_FOTOS = 20;
+// Las fotos que ya venían en la página viven en la carpeta fotos/. La primera vez que se toca una foto de un producto
+// de siempre, todas pasan a la tabla "fotos": así se pueden ordenar, quitar o cambiar una sin perder las demás.
+const fotosDeCarpeta = (id) => ((H.FOTOS || {})[id] || []).map((f) => "/" + f);
+async function sembrarFotos(db, producto, faltantes = false) {
+  const lista = esFijo(producto) ? fotosDeCarpeta(producto) : [];
+  if (!lista.length) return;
+  const hay = (await db.prepare("SELECT url, orden FROM fotos WHERE producto_id = ?").bind(producto).all()).results;
+  if (hay.length && !faltantes) return;
+  const nuevas = lista.filter((u) => !hay.some((f) => f.url === u)), m = hay.reduce((x, f) => Math.max(x, f.orden), 0);
+  if (nuevas.length) await db.batch(nuevas.map((u, i) => db.prepare("INSERT INTO fotos (producto_id, url, orden) VALUES (?, ?, ?)").bind(producto, u, m + i + 1)));
+  olvidar();
+}
+export async function traerFotosOriginales(env, producto) {
+  const db = await base(env);
+  if (!db) return { ok: false, error: "Falta conectar la base del catálogo (D1)." };
+  await sembrarFotos(db, producto, true);
+  return { ok: true };
+}
+// reemplaza: dirección de la foto que se cambia por la nueva (queda en el mismo puesto)
+export async function subirFoto(env, producto, tipo, cuerpo, reemplaza = "") {
   const db = await base(env);
   if (!db) return { ok: false, error: "Falta conectar la base del catálogo (D1)." };
   if (!env.FOTOS_R2) return { ok: false, error: "Falta conectar el almacenamiento de fotos (R2)." };
@@ -457,34 +548,46 @@ export async function subirFoto(env, producto, tipo, cuerpo) {
   if (!ext) return { ok: false, error: "La foto debe ser JPG, PNG o WebP." };
   if (!cuerpo || !cuerpo.byteLength) return { ok: false, error: "La foto llegó vacía." };
   if (cuerpo.byteLength > MAX_FOTO) return { ok: false, error: "La foto pesa más de 4 MB." };
+  await sembrarFotos(db, producto);
+  const vieja = reemplaza ? await db.prepare("SELECT * FROM fotos WHERE producto_id = ? AND url = ?").bind(producto, reemplaza).first() : null;
+  if (reemplaza && !vieja) return { ok: false, error: "No encontramos la foto que quiere cambiar." };
   const n = await db.prepare("SELECT COUNT(*) AS n, COALESCE(MAX(orden), 0) AS m FROM fotos WHERE producto_id = ?").bind(producto).first();
-  if (n.n >= 12) return { ok: false, error: "Máximo 12 fotos por producto." };
+  if (!vieja && n.n >= MAX_FOTOS) return { ok: false, error: `Máximo ${MAX_FOTOS} fotos por producto.` };
   const clave = `p/${producto}/${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}.${ext}`;
   await env.FOTOS_R2.put(clave, cuerpo, { httpMetadata: { contentType: Object.keys(TIPOS_FOTO).find((k) => TIPOS_FOTO[k] === ext) } });
   const url = `/fotos/${clave}`;
-  await db.prepare("INSERT INTO fotos (producto_id, url, orden) VALUES (?, ?, ?)").bind(producto, url, n.m + 1).run();
+  if (vieja) {
+    await db.prepare("UPDATE fotos SET url = ? WHERE id = ?").bind(url, vieja.id).run();
+    if (vieja.url.startsWith("/fotos/p/")) await env.FOTOS_R2.delete(vieja.url.slice("/fotos/".length)).catch(() => {});
+  } else await db.prepare("INSERT INTO fotos (producto_id, url, orden) VALUES (?, ?, ?)").bind(producto, url, n.m + 1).run();
   olvidar();
   return { ok: true, url };
 }
-export async function borrarFoto(env, id) {
+export async function borrarFoto(env, producto, url) {
   const db = await base(env);
   if (!db) return { ok: false, error: "Falta conectar la base del catálogo (D1)." };
-  const f = await db.prepare("SELECT * FROM fotos WHERE id = ?").bind(Number(id)).first();
+  await sembrarFotos(db, producto);
+  const f = await db.prepare("SELECT * FROM fotos WHERE producto_id = ? AND url = ?").bind(producto, url).first();
   if (!f) return { ok: false, error: "No encontramos esa foto." };
+  if (productosFijos().some((p) => p.id === producto) && (await fotosDe(db, producto)).length < 2) return { ok: false, error: "El producto está en la página y no puede quedar sin fotos. Suba otra antes de borrar esta." };
   await db.prepare("DELETE FROM fotos WHERE id = ?").bind(f.id).run();
   if (env.FOTOS_R2 && f.url.startsWith("/fotos/p/")) await env.FOTOS_R2.delete(f.url.slice("/fotos/".length)).catch(() => {});
   olvidar();
   return { ok: true };
 }
-export async function ordenarFotos(env, producto, ids) {
+export async function ordenarFotos(env, producto, urls) {
   const db = await base(env);
   if (!db) return { ok: false, error: "Falta conectar la base del catálogo (D1)." };
-  if (!Array.isArray(ids) || ids.length > 12) return { ok: false, error: "Orden no válido." };
-  await db.batch(ids.map((id, i) => db.prepare("UPDATE fotos SET orden = ? WHERE id = ? AND producto_id = ?").bind(i + 1, Number(id), producto)));
+  if (!Array.isArray(urls) || !urls.length || urls.length > 40) return { ok: false, error: "Orden no válido." };
+  await sembrarFotos(db, producto);
+  await db.batch(urls.map((u, i) => db.prepare("UPDATE fotos SET orden = ? WHERE url = ? AND producto_id = ?").bind(i + 1, String(u), producto)));
   olvidar();
   return { ok: true };
 }
-const fotosDe = async (db, producto) => (await db.prepare("SELECT id, url, orden FROM fotos WHERE producto_id = ? ORDER BY orden, id").bind(producto).all()).results;
+async function fotosDe(db, producto) {
+  const r = (await db.prepare("SELECT url FROM fotos WHERE producto_id = ? ORDER BY orden, id").bind(producto).all()).results;
+  return r.length || !esFijo(producto) ? r : fotosDeCarpeta(producto).map((url) => ({ url }));
+}
 // Sirve una foto guardada en R2 (/fotos/p/...). Las claves no se repiten, así que se guardan en caché un año.
 export async function servirFoto(env, ruta) {
   if (!env.FOTOS_R2) return new Response("No encontrado", { status: 404 });
@@ -506,6 +609,9 @@ export async function scriptTienda(env) {
       const fotos = Object.fromEntries([...est.fotos.entries()]);
       const js = (v) => JSON.stringify(v).replace(/</g, "\\u003c").replace(/\u2028|\u2029/g, "");
       cuerpo = `(window.CATALOGO = window.CATALOGO || []).push(...${js(nuevos.map((p) => ({ ...p, fotos: est.fotos.get(p.id) || [] })))});\nwindow.FOTOS_VIVAS = ${js(fotos)};`;
+      // Productos de siempre cambiados desde la app: reemplazan la ficha del archivo (precios.js no les toca el precio)
+      const editados = productosFijos().filter((p) => p.editado);
+      if (editados.length) cuerpo += `\n${js(editados)}.forEach(function (p) { var i = window.CATALOGO.findIndex(function (x) { return x.id === p.id; }); if (i >= 0) window.CATALOGO[i] = p; });`;
     }
   } catch (e) { console.error("scriptTienda", e && e.message); }
   return new Response(cuerpo, { headers: { "Content-Type": "application/javascript; charset=utf-8", "Cache-Control": "public, max-age=60", "X-Content-Type-Options": "nosniff" } });
@@ -520,7 +626,7 @@ export async function atenderCatalogoAdmin(request, ruta, env, h) {
     const est = await estadoActual(env);
     return h.json({ ok: true, motivos: MOTIVOS, productos: productosFijos().map((p) => {
       const m = mezclar(p, est);
-      return { id: p.id, nombre: p.nombre, estado: m.estado || "publicado", stock: m.stock ?? null, modo: m.modo || null, stockBajo: Boolean(m.stockBajo), encargoDias: m.encargoDias || null,
+      return { id: p.id, nombre: p.nombre, tipo: p.tipo, dinamico: Boolean(p.dinamico), estado: m.estado || "publicado", stock: m.stock ?? null, modo: m.modo || null, stockBajo: Boolean(m.stockBajo), encargoDias: m.encargoDias || null,
         opciones: opcionesDe(p).map((o) => ({ ...o, stock: m.stockPorOpcion ? m.stockPorOpcion[o.id] ?? null : null })), fotos: m.fotos };
     }) });
   }
@@ -557,12 +663,22 @@ export async function atenderCatalogoAdmin(request, ruta, env, h) {
     const db = await base(env);
     const f = id && (await leerNuevo(db, id));
     if (!f && !esFijo(id)) return h.error("No encontramos ese producto.", 404);
-    return h.json({ ok: true, producto: f, fotos: await fotosDe(db, id) });
+    // Producto de siempre: la misma ficha, con la marca "fijo" (no se crea, publica ni borra; se cambia o se restaura)
+    await estadoActual(env);
+    const fijo = !f && productosFijos().find((p) => p.id === id);
+    return h.json({ ok: true, producto: f || { id, datos: fijo, estado: "publicado", fijo: true, editado: Boolean(fijo.editado) }, fotos: await fotosDe(db, id),
+      faltanOriginales: fijo ? fotosDeCarpeta(id).filter((u) => !(((cache && cache.v.fotos.get(id)) || [u]).includes(u))).length : 0 });
   }
   if (post && ruta === "catalogo/nuevo") {
     const b = await h.leerJSON(request);
     if (!b) return h.error("Solicitud inválida");
     const r = await guardarNuevo(env, { id: b.id, datos: b.datos });
+    return r.ok ? h.json(r) : h.error(r.error);
+  }
+  if (post && (ruta === "catalogo/restaurar" || ruta === "catalogo/fotos-originales")) {
+    const b = await h.leerJSON(request);
+    if (!b) return h.error("Solicitud inválida");
+    const r = await (ruta === "catalogo/restaurar" ? restaurarOriginal : traerFotosOriginales)(env, String(b.id || ""));
     return r.ok ? h.json(r) : h.error(r.error);
   }
   if (post && ruta === "catalogo/describir") {
@@ -581,13 +697,13 @@ export async function atenderCatalogoAdmin(request, ruta, env, h) {
     const largo = Number(request.headers.get("Content-Length") || 0);
     if (largo > MAX_FOTO) return h.error("La foto pesa más de 4 MB.");
     const cuerpo = await request.arrayBuffer();
-    const r = await subirFoto(env, String(new URL(request.url).searchParams.get("producto") || ""), request.headers.get("Content-Type"), cuerpo);
+    const r = await subirFoto(env, String(new URL(request.url).searchParams.get("producto") || ""), request.headers.get("Content-Type"), cuerpo, new URL(request.url).searchParams.get("reemplaza") || "");
     return r.ok ? h.json(r) : h.error(r.error);
   }
   if (post && (ruta === "catalogo/foto-borrar" || ruta === "catalogo/foto-orden")) {
     const b = await h.leerJSON(request);
     if (!b) return h.error("Solicitud inválida");
-    const r = ruta === "catalogo/foto-borrar" ? await borrarFoto(env, b.id) : await ordenarFotos(env, String(b.producto || ""), b.ids);
+    const r = ruta === "catalogo/foto-borrar" ? await borrarFoto(env, String(b.producto || ""), String(b.url || "")) : await ordenarFotos(env, String(b.producto || ""), b.urls);
     return r.ok ? h.json(r) : h.error(r.error);
   }
   return h.error("No encontrado", 404);

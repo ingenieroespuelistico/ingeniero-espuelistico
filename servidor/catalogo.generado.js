@@ -209,6 +209,8 @@ const window = {};
 //    con la tasa de cambio del día (ver TASAS_RESPALDO al final).
 //  • Para decimales usa punto: 1333.33
 //  • Después de guardar, recarga la página (Ctrl + F5) y revisa el catálogo y la tabla de precios.
+//  • OJO: los precios que se cambien desde la app de pedidos (Más → Stock → producto → Editar) mandan sobre
+//    los de este archivo, hasta que en la app se toque «Volver a los datos originales».
 //  • Si algo se ve en blanco o dice "Sin precio", revisa que no se haya borrado una coma o una llave.
 // =====================================================================================
 
@@ -344,7 +346,7 @@ const TASAS_RESPALDO = {
 // ----- No edites de aquí para abajo: pasa los precios a cada producto del catálogo -----
 (() => {
   for (const p of window.CATALOGO || []) {
-    if (p.dinamico) continue; // productos creados en la app de pedidos: ya traen sus precios
+    if (p.dinamico || p.editado) continue; // creados o cambiados desde la app de pedidos: ya traen sus precios
     const v = PRECIOS[p.id];
     if (v === undefined) { p.sinPrecio = true; console.warn(`precios.js: falta el precio de "${p.id}"`); continue; }
     if (p.tipo === "espuela") p.precios = v;

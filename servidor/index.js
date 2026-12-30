@@ -19,7 +19,7 @@
 //   Tarea programada (cada 20 min) → avisa por Telegram los carritos que quedaron sin pagar
 
 import { Tienda } from "./catalogo.generado.js";
-import { registrarPedidoWeb, registrarPago, revisarAbandonados, leerPedido, leerCliente, guardarPedido, ETAPAS } from "./pedidos.js";
+import { registrarPedidoWeb, registrarPago, revisarAbandonados, leerPedido, leerCliente, guardarPedido, conectarCuentas, ETAPAS } from "./pedidos.js";
 import { paypalListo, crearOrden, capturarOrden, consultarOrden, ESTADO_PAYPAL, probarPaypal } from "./paypal.js";
 import { atenderAdmin, resumenDiario } from "./admin.js";
 import { cuentaServicio, calendarioId, ocupado, crearEvento, moverEvento, borrarEvento } from "./calendario.js";
@@ -28,7 +28,9 @@ import { crearPQR, consultarPQR } from "./pqr.js";
 import { atenderWhatsApp, diagnosticoWhatsApp, conectarAgente, modoAgente, ConversacionWA, agendaEnOrden, central } from "./agente.js";
 import { notificar, desdeTelegram } from "./notificaciones.js";
 import { conectarCatalogo, estadoPublico, actualizarProductos, servirFoto, scriptTienda, catalogoVivo, fichaProducto, buscarProductos, registrarContacto } from "./catalogo-vivo.js";
+import { conectarDinero, costearPedido, sincronizarPedido } from "./dinero.js";
 import { conectarPedidoChat, crearPedidoDeChat } from "./pedido-chat.js";
+import { paginaViva } from "./paginas-vivas.js";
 import { FOTOS } from "./fotos.generado.js";
 import { sistecreditoListo, ambienteSTC, esPrueba, iniciarPago, consultarTransaccion, estadoDe, estadoTienda, idValido, probarSistecredito, simulacion, pedidoDeFactura, noExiste } from "./sistecredito.js";
 
@@ -41,6 +43,8 @@ export { ConversacionWA };
 // Catálogo en vivo (existencias y CRM en D1). Si la base no existe o falla, Talía usa el catálogo fijo.
 conectarCatalogo({ Tienda, FOTOS, telegram });
 conectarAgente({ Tienda, catalogoVivo, fichaProducto, buscarProductos, registrarContacto, fleteColombia, fleteDHL, tasaDolar, telegram, horariosLlamada, reservarLlamada, moverLlamada, cancelarLlamada, leerCliente, leerPedido, ETAPAS });
+conectarDinero({ Tienda });
+conectarCuentas({ costear: costearPedido, sincronizar: sincronizarPedido });
 conectarPedidoChat({ Tienda, telegram, idPedido });
 conectarAgente({ crearPedidoDeChat });
 conectarAgente({ tasasDelDia }); // tasas de todas las monedas para que el agente dé precios en la moneda del cliente
@@ -87,6 +91,8 @@ export default {
       if (ruta === "/api/salud") return salud(url, env);
       // Fotos subidas desde la app (R2)
       if (ruta.startsWith("/fotos/p/") && request.method === "GET") return await servirFoto(env, ruta);
+      // Páginas de productos y guías: al día con lo que se cambie desde la app
+      if (!ruta.startsWith("/api/") && request.method === "GET") { const pagina = await paginaViva(env, ruta); if (pagina) return pagina; }
       // Productos publicados desde la app: se suman al catálogo antes de cotizar, cobrar o responder por WhatsApp
       if (ruta.startsWith("/api/")) await actualizarProductos(env);
       if (ruta === "/api/catalogo/productos.js" && request.method === "GET") return await scriptTienda(env);

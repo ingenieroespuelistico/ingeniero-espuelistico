@@ -9,6 +9,7 @@
 
 import { llenarFicha } from "./ia.js";
 import { central, telefonoDe, leerHistorial, lineaHistorial, transcribirHistorial } from "./agente.js";
+import { textoRegalo, lineasValidas, resumenLineas } from "./dinero.js";
 import { guardarPedido, leerPedido, dinero } from "./pedidos.js";
 
 let H = {};
@@ -94,7 +95,11 @@ export function armarPedido(f, { tel, nombre }) {
   if (f.dice_que_pago) notas.push("El cliente dice que ya pagó: verifique antes de despachar.");
   if (f.otro_celular) notas.push(`Celular para recibir: ${limpio(f.otro_celular, 25)}.`);
   if (f.nota) notas.push(limpio(f.nota, 200));
-  return { cliente, productos: lista.map((x) => limpio(x.texto, 200)), total, valorPedido: total, subtotal: Math.max(0, total - envio),
+  // Para el desglose de costos: productos del catálogo con sus datos, y aparte lo que no se pudo identificar
+  const lineas = [], otros = [];
+  for (const x of lista) { const l = lineasValidas([{ ...x, presentacion: x.presentacion || "bolsa" }])[0]; if (l) lineas.push(l); else otros.push(limpio(x.texto, 100)); }
+  const regalo = lineas.length ? textoRegalo(resumenLineas(lineas).regalo) : "";
+  return { cliente, lineas, otros, regalo, desglose: null, productos: lista.map((x) => limpio(x.texto, 200)), total, valorPedido: total, subtotal: Math.max(0, total - envio),
     envio: { valor: envio, detalle: "" }, faltan, notaChat: notas.join(" ") };
 }
 
