@@ -19,6 +19,12 @@
 //   AGENTE_ACTIVO          "no" o vacío = apagado · "prueba" = solo responde a AGENTE_NUMEROS_PRUEBA · "si" = encendido
 //   AGENTE_NUMEROS_PRUEBA  números con indicativo, separados por coma (ej. 573001234567)
 //   AGENTE_EXCLUIDOS       ids de conversación de Zernio donde nunca responde, separados por coma
+// FACEBOOK (apagado por defecto; no cambia nada de WhatsApp):
+//   AGENTE_MESSENGER       "no" o vacío = apagado · "prueba" = solo responde a quien esté en AGENTE_PRUEBA_FACEBOOK · "si" = encendido
+//   AGENTE_PRUEBA_FACEBOOK nombre de Facebook (tal como aparece en el perfil) de quienes prueban, separados por coma
+//   AGENTE_COMENTARIOS     "no" o vacío = apagado · "borrador" = propone y Alexander aprueba · "si" = responde solo (ver comentarios.js)
+//   AGENTE_REDES           redes atendidas, separadas por coma (por defecto "facebook"; más adelante "facebook, instagram")
+//   Con AGENTE_ACTIVO en "no" tampoco se responde en Facebook.
 // SECRETOS: ZERNIO_API_KEY, ZERNIO_WEBHOOK_SECRET, ANTHROPIC_API_KEY, PAGO_NEQUI (texto con los datos de Nequi)
 // OPCIONALES: ANTHROPIC_MODEL (por defecto MODELO_DEFECTO), ZERNIO_ACCOUNT_ID (si el aviso no trae la cuenta)
 //
@@ -28,7 +34,8 @@
 //   Con &liberarPrueba=1 desbloquea los chats de los números de prueba (para volver a probar después de
 //   responder tú desde el celular). Con &liberar=<id de conversación> desbloquea un chat cualquiera.
 
-import { CONOCIMIENTO } from "./agente-conocimiento.js";
+import { CONOCIMIENTO, conocimientoCanal } from "./agente-conocimiento.js";
+import { recibirComentario, rutaComentarios, procesarComentarios, modoComentarios, redActiva } from "./comentarios.js";
 
 import { MODELO_DEFECTO } from "./ia.js";
 
@@ -84,6 +91,15 @@ const esAutomatico = (m) => !textoDe(m) && !(m.attachments || []).length || /^\[
 export function modoAgente(env) {
   const m = String(env.AGENTE_ACTIVO || "").trim().toLowerCase();
   return m === "si" || m === "sí" ? "si" : m === "prueba" ? "prueba" : "no";
+}
+
+// ---- Canal: WhatsApp (vacío), Messenger o Instagram. Facebook e Instagram tienen su propio interruptor ----
+export const canalDe = (m) => { const p = String((m && m.platform) || "").toLowerCase(); return p === "facebook" ? "messenger" : p === "instagram" ? "instagram" : ""; };
+const nombreCanal = (canal) => (canal === "messenger" ? "Messenger" : canal === "instagram" ? "Instagram" : "WhatsApp");
+function modoCanal(env, m) {
+  const general = modoAgente(env);
+  if (!canalDe(m) || general === "no") return general;
+  return redActiva(env, String(m.platform).toLowerCase()) ? modoAgente({ AGENTE_ACTIVO: env.AGENTE_MESSENGER }) : "no";
 }
 
 function enHorario(ms) {
@@ -243,6 +259,27 @@ export function paisPorNumero(tel) {
   return p ? { iso: p[1], nombre: p[2] } : { iso: "", nombre: "desconocido" };
 }
 
+const paisPorIso = (iso) => {
+  const p = PREFIJOS.find((x) => x[1] === iso);
+  if (p) return { iso: p[1], nombre: p[2] };
+  let nombre = ""; // país que no está en la lista de indicativos (ej. US, FR): se toma su nombre oficial
+  try { nombre = /^[A-Z]{2}$/.test(iso) ? new Intl.DisplayNames(["es"], { type: "region", fallback: "none" }).of(iso) || "" : ""; } catch { /* código inválido */ }
+  return nombre ? { iso, nombre } : { iso: "", nombre: "desconocido" };
+};
+// Número escrito a mano por el cliente → con indicativo. Sin país claro, solo se acepta el celular de Colombia o si trae "+"
+export function numeroConIndicativo(escrito, iso) {
+  const d = digitos(escrito).replace(/^00/, "");
+  if (d.length < 7 || d.length > 15) return "";
+  if (/^\s*(\+|00)/.test(String(escrito))) return d.length >= 10 ? d : "";
+  if (/^3\d{9}$/.test(d) && (!iso || iso === "CO")) return "57" + d;
+  const pre = ["DO", "PR", "US", "CA"].includes(iso) ? "1" : (PREFIJOS.find((x) => iso && x[1] === iso) || [])[0];
+  if (!pre) return /^573\d{9}$/.test(d) ? d : "";
+  return d.startsWith(pre) && d.length >= pre.length + 7 ? d : pre + d;
+}
+// El mensaje privado que se manda tras un comentario siempre trae esta presentación
+const PRESENTACION_IA = /asistente virtual \(IA\)/i;
+const sinNegrita = (t) => String(t).replace(/(^|[^*\w])\*([^*\n]+)\*(?![*\w])/g, "$1$2");
+
 // En WhatsApp, sender.phoneNumber puede venir vacío (migración de Meta a BSUID, o usuarios con nombre de
 // usuario). Entonces el número viene en sender.id (sin "+"), o solo hay un businessScopedUserId.
 function idsRemitente(m, conv) {
@@ -251,6 +288,7 @@ function idsRemitente(m, conv) {
     .filter(Boolean).map((x) => String(x).trim());
 }
 export function telefonoDe(m, conv) {
+  if (canalDe(m)) return ""; // en Messenger e Instagram el id de la persona son solo números, pero NO es un teléfono
   const s = (m && m.sender) || {};
   for (const v of [s.phoneNumber, s.id, (conv || {}).participantId]) {
     const t = String(v || "").trim();
@@ -259,6 +297,11 @@ export function telefonoDe(m, conv) {
   return "";
 }
 function esDePrueba(env, m, conv) {
+  if (canalDe(m)) {
+    const limpio = (x) => String(x || "").trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ");
+    const quien = [...idsRemitente(m, conv), (m.sender || {}).name, (m.sender || {}).username, (conv || {}).participantName].map(limpio).filter(Boolean);
+    return lista(env.AGENTE_PRUEBA_FACEBOOK).some((x) => quien.includes(limpio(x)));
+  }
   const ids = idsRemitente(m, conv), idsDig = ids.map(digitos).filter((d) => d.length >= 7);
   return lista(env.AGENTE_NUMEROS_PRUEBA).some((x) => ids.includes(x) || (digitos(x).length >= 7 && idsDig.includes(digitos(x))));
 }
@@ -274,7 +317,7 @@ async function anotar(env, datos) {
   console.log("agente", JSON.stringify(datos));
 }
 const resumenEv = (ev) => { const m = (ev && ev.message) || {}, c = (ev && ev.conversation) || {};
-  return { evento: ev && ev.event, chat: String(m.conversationId || c.id || "").slice(-6), de: enmascarar(telefonoDe(m, c) || (m.sender || {}).id) }; };
+  return { evento: ev && ev.event, ...(canalDe(m) ? { canal: canalDe(m) } : {}), chat: String(m.conversationId || c.id || "").slice(-6), de: enmascarar(telefonoDe(m, c) || (m.sender || {}).id) }; };
 
 async function firmaValida(cuerpo, firma, secreto) {
   if (!firma || !secreto) return false;
@@ -307,10 +350,15 @@ export async function atenderWhatsApp(request, env) {
   }
   let ev;
   try { ev = JSON.parse(crudo); } catch { return ok("JSON inválido", 400); }
+  if (ev && ev.event === "comment.received") { // comentarios de Facebook: módulo aparte, con su propio interruptor
+    if (modoAgente(env) !== "no" && env.CONVERSACIONES_WA) await recibirComentario(env, ev, crudo);
+    return ok();
+  }
   if (!ev || (ev.event !== "message.received" && ev.event !== "message.sent")) { await anotar(env, { evento: ev && ev.event, decision: "ignorado: tipo de evento que el agente no usa" }); return ok(); }
   if (modoAgente(env) === "no") return ok(); // apagado: no hace nada
   const m = ev.message || {};
-  if (m.platform && m.platform !== "whatsapp") return ok();
+  if (m.platform && m.platform !== "whatsapp" && (!canalDe(m) || modoCanal(env, m) === "no")) return ok(); // otras redes: solo si su interruptor está encendido
+  if ((m.metadata || {}).standby) return ok(); // otra aplicación tiene ese chat de Messenger: no se le responde encima
   const cid = m.conversationId || (ev.conversation || {}).id;
   if (!cid || !env.CONVERSACIONES_WA) { await anotar(env, { ...resumenEv(ev), decision: "ignorado: el aviso no trae conversación" }); return ok(); }
   const chat = env.CONVERSACIONES_WA.get(env.CONVERSACIONES_WA.idFromName(cid));
@@ -356,6 +404,7 @@ export class ConversacionWA {
         detalle: registro,
       }), { headers: { "content-type": "application/json" } });
     }
+    if (ruta.startsWith("/comentarios/")) return rutaComentarios(this.state.storage, this.env, ruta.slice(13), request);
     if (ruta.startsWith("/central/")) return this.central(ruta.slice(9), request);
     if (ruta === "/enviar") { // lo usa la app de pedidos (con sesión): mensaje del negocio que NO cuenta como "Alexander tomó el chat"
       const b = await request.json().catch(() => ({}));
@@ -449,6 +498,7 @@ export class ConversacionWA {
   async saliente(ev) {
     const m = ev.message || {}, s = this.state.storage;
     if (esAutomatico(m)) return;
+    if (canalDe(m) && m.sentVia && m.sentVia !== "human") return; // Facebook: lo mandó el sistema (la asistente o el mensaje privado de un comentario)
     const mios = (await s.get("mios")) || [];
     if ([m.platformMessageId, m.id].filter(Boolean).some((id) => mios.includes(id))) return;
     if (m.sentVia === "api" && ((await s.get("enviandoHasta")) || 0) > Date.now()) return; // es del agente (aviso adelantado)
@@ -465,21 +515,21 @@ export class ConversacionWA {
     await central(this.env, "cerrar", { chat: cid, como: "Alexander respondió" });
     if (MARCA_PEDIDO.test(textoDe(m)) && modoAgente(this.env) !== "no") {
       const c = (await s.get("contacto")) || {};
-      await s.put("pedidoDeChat", { cid, cuenta: c.cuenta || (ev.account || {}).accountId, tel: c.tel || digitosTel((ev.conversation || {}).participantId), nombre: c.nombre || (ev.conversation || {}).participantName || "", origen: "marca" });
+      await s.put("pedidoDeChat", { cid, cuenta: c.cuenta || (ev.account || {}).accountId, canal: canalDe(m), tel: c.tel || (canalDe(m) ? "" : digitosTel((ev.conversation || {}).participantId)), nombre: c.nombre || (ev.conversation || {}).participantName || "", origen: "marca" });
       await s.setAlarm(Date.now() + 5000); // en segundo plano: el aviso de Zernio se contesta de una vez
     }
   }
 
   async entrante(ev) {
-    const env = this.env, md = modoAgente(env);
+    const env = this.env, m = ev.message || {}, conv = ev.conversation || {}, md = modoCanal(env, m);
     if (md === "no") return;
-    const m = ev.message || {}, conv = ev.conversation || {};
     const cid = m.conversationId || conv.id;
     const s = this.state.storage;
     await s.put("ultimoEntrante", tiempoDe(m) || Date.now());
-    await central(env, "directorio", { tel: telefonoDe(m, conv), cid, cuenta: (ev.account || {}).accountId || env.ZERNIO_ACCOUNT_ID || (ev.account || {}).id,
+    if (!canalDe(m)) await central(env, "directorio", { tel: telefonoDe(m, conv), cid, cuenta: (ev.account || {}).accountId || env.ZERNIO_ACCOUNT_ID || (ev.account || {}).id,
       nombre: (m.sender || {}).name || conv.participantName || "", t: tiempoDe(m) || Date.now() });
-    await s.put("contacto", { tel: telefonoDe(m, conv), cuenta: (ev.account || {}).accountId || env.ZERNIO_ACCOUNT_ID || (ev.account || {}).id, nombre: (m.sender || {}).name || conv.participantName || "" });
+    const canal = canalDe(m), telContacto = canal ? ((await s.get("datosCliente")) || {}).tel || "" : telefonoDe(m, conv);
+    await s.put("contacto", { canal, tel: telContacto, cuenta: (ev.account || {}).accountId || env.ZERNIO_ACCOUNT_ID || (ev.account || {}).id, nombre: (m.sender || {}).name || conv.participantName || "" });
     if (lista(env.AGENTE_EXCLUIDOS).includes(cid)) return anotar(env, { ...resumenEv(ev), decision: "ignorado: conversación excluida" });
     const marca = md === "prueba" ? { prueba: true, cid } : {};
     if (md === "prueba" && !esDePrueba(env, m, conv)) {
@@ -488,7 +538,7 @@ export class ConversacionWA {
     const hasta = (await s.get("humanoHasta")) || 0;
     // El chat lo lleva Alexander y el cliente volvió a escribir: aparece en "Por responder" hasta que él conteste (un "ok, gracias" no cuenta)
     if (hasta > Date.now() && !esAutomatico(m) && ((m.attachments || []).length || !esAcuse(textoDe(m)))) {
-      await central(env, "agregar", { tipo: "escribio", cid, tel: telefonoDe(m, conv), nombre: (m.sender || {}).name || conv.participantName || "", motivo: "volvió a escribir y espera su respuesta" });
+      await central(env, "agregar", { tipo: "escribio", canal, cid, tel: telContacto, nombre: (m.sender || {}).name || conv.participantName || "", motivo: "volvió a escribir y espera su respuesta" });
     }
     if (hasta > Date.now()) return anotar(env, { ...resumenEv(ev), ...marca, decision: `en manos de Alexander hasta las ${horaCO(hasta).slice(11)}: el agente no responde aquí todavía` });
     const espera = esperaPara(m);
@@ -499,6 +549,7 @@ export class ConversacionWA {
   }
 
   async alarm() {
+    if (await procesarComentarios(this.state.storage, this.env, { anotar, telegram: H && H.telegram, Tienda: H && H.Tienda, nombre: nombreAgente(this.env) })) return;
     const s = this.state.storage, ev = await s.get("pendiente");
     const deChat = await s.get("pedidoDeChat");
     if (deChat) { // Alexander escribió "Pedido confirmado": se arma el pedido leyendo el chat
@@ -532,7 +583,7 @@ async function armarPedido(env, datos) {
   const r = H && H.crearPedidoDeChat ? await H.crearPedidoDeChat(env, datos).catch((e) => ({ ok: false, error: String((e && e.message) || e).slice(0, 160) })) : { ok: false, error: "sin conexión con los pedidos" };
   await anotar(env, { chat: String(datos.cid || "").slice(-6), decision: r.ok ? `pedido ${r.existia ? "que ya estaba" : r.actualizado ? "actualizado" : "creado"} en la app: ${r.pedido.id}` : `no se pudo armar el pedido: ${r.error}` });
   // Si Talía cedió pero en el chat aún no hay un pedido claro, no se avisa: la tarjeta del chat ya está en "Por responder"
-  if (!r.ok && !(r.sinPedido && datos.origen === "talia")) await central(env, "agregar", { tipo: "aviso", cid: datos.cid, tel: datos.tel, nombre: datos.nombre, motivo: `Pedido sin crear en la app: ${r.error}` });
+  if (!r.ok && !(r.sinPedido && datos.origen === "talia")) await central(env, "agregar", { tipo: "aviso", canal: datos.canal || "", cid: datos.cid, tel: datos.tel, nombre: datos.nombre, motivo: `Pedido sin crear en la app: ${r.error}` });
   return r;
 }
 const digitosTel = (v) => (/^\+?\d{7,15}$/.test(String(v || "").replace(/[\s-]/g, "")) ? digitos(v) : "");
@@ -543,13 +594,16 @@ async function atender(ev, env, s, opciones = {}) {
   if (!env.ZERNIO_API_KEY || !env.ANTHROPIC_API_KEY) throw new Error("Faltan ZERNIO_API_KEY o ANTHROPIC_API_KEY");
   if (((await s.get("humanoHasta")) || 0) > Date.now()) return;
   const esSeguimiento = Boolean(opciones.seguimiento);
-  if (esSeguimiento && (!seguimientoActivo(env) || modoAgente(env) === "no")) return;
+  if (esSeguimiento && (!seguimientoActivo(env) || modoCanal(env, ev.message) === "no")) return;
   const m = ev.message || {}, conv = ev.conversation || {};
+  const canal = canalDe(m), red = nombreCanal(canal);
+  const datosCliente = canal ? (await s.get("datosCliente")) || {} : {}; // en Facebook el país y el número los dice el cliente
   const cid = m.conversationId || conv.id;
   const cuenta = (ev.account || {}).accountId || env.ZERNIO_ACCOUNT_ID || (ev.account || {}).id;
-  const tel = telefonoDe(m, conv);
+  const tel = canal ? datosCliente.tel || "" : telefonoDe(m, conv);
+  if (canal && tel) ev.telCliente = tel;
   const nombre = (m.sender || {}).name || conv.participantName || "";
-  const pais = paisPorNumero(tel);
+  const pais = canal && datosCliente.pais ? paisPorIso(datosCliente.pais) : paisPorNumero(tel);
 
   // Freno de gasto
   const hora = Math.floor(Date.now() / 3600e3), cont = (await s.get("contador")) || {};
@@ -558,7 +612,7 @@ async function atender(ev, env, s, opciones = {}) {
     if (esSeguimiento) return;
     await s.put("humanoHasta", Date.now() + horasHumano(env) * 3600e3);
     await anotar(env, { ...resumenEv(ev), decision: "freno: demasiadas respuestas en una hora, pasa a Alexander" });
-    await central(env, "agregar", { tipo: "freno", cid, tel, nombre, motivo: "muchas respuestas en una hora en este chat" });
+    await central(env, "agregar", { tipo: "freno", canal, cid, tel, nombre, motivo: "muchas respuestas en una hora en este chat" });
     return avisarTelegram(env, ev, "🛑 <b>Freno del agente</b>: muchas respuestas en una hora en este chat, atiéndelo tú", "");
   }
 
@@ -575,9 +629,9 @@ async function atender(ev, env, s, opciones = {}) {
 
   // ¿Alguien ya respondió después de este mensaje? ¿Alexander escribió en las últimas horas?
   const mios = (await s.get("mios")) || [];
-  const delAgente = (x) => mios.includes(x.id) || x.sentVia === "api";
+  const delAgente = (x) => mios.includes(x.id) || x.sentVia === "api" || Boolean(canal && ((x.sentVia && x.sentVia !== "human") || PRESENTACION_IA.test(textoDe(x))));
   const ignorarAntes = (await s.get("ignorarHumanoAntes")) || 0;
-  const marca = modoAgente(env) === "prueba" ? { prueba: true, cid } : {};
+  const marca = modoCanal(env, m) === "prueba" ? { prueba: true, cid } : {};
   const salientesReales = hist.filter((x) => x.direction === "outgoing" && !esAutomatico(x) && !esRespuestaAutomatica(x, hist));
   if (!esSeguimiento && salientesReales.some((x) => tiempoDe(x) > tEste)) return anotar(env, { ...resumenEv(ev), ...marca, decision: "no responde: ya se respondió después de ese mensaje" });
   const bloqueo = salientesReales.filter((x) => !delAgente(x) && tiempoDe(x) > ignorarAntes && Date.now() - tiempoDe(x) < horasHumano(env) * 3600e3).pop();
@@ -598,7 +652,7 @@ async function atender(ev, env, s, opciones = {}) {
   const N = nombreAgente(env);
   const perfilAntes = (await s.get("perfil")) || {};
   const idiomaAntes = idiomaValido(perfilAntes.idioma);
-  const primera = !(perfilAntes.respuestasAgente > 0) && !hist.some((x) => x.direction === "outgoing" && (mios.includes(x.id) || x.sentVia === "api"));
+  const primera = !(perfilAntes.respuestasAgente > 0) && !hist.some((x) => x.direction === "outgoing" && delAgente(x));
 
   // Último turno del cliente: lo que escribió después de la última respuesta del negocio
   const herramientas = []; // lo que se anota en el diagnóstico (sin texto de los mensajes)
@@ -659,7 +713,7 @@ async function atender(ev, env, s, opciones = {}) {
     await s.put("contador", { hora, n: n + 1 });
     await s.put("humanoHasta", Date.now() + horasHumano(env) * 3600e3);
     await avisarTelegram(env, ev, "🎙️ <b>Audio que el agente no pudo escuchar</b>, atiéndelo tú", "audio sin transcribir", "", textoCesion);
-    await central(env, "agregar", { tipo: "cedido", cid, tel, nombre, motivo: "audio que no se pudo escuchar" });
+    await central(env, "agregar", { tipo: "cedido", canal, cid, tel, nombre, motivo: "audio que no se pudo escuchar" });
     return anotar(env, { ...resumenEv(ev), ...marca, decision: "cedió a Alexander: audio que no se pudo escuchar", herramientas: herramientas.slice(0, 8) });
   }
 
@@ -676,19 +730,21 @@ async function atender(ev, env, s, opciones = {}) {
   const productos = await productosActuales(env);
   const nombreProd = (id) => (productos.find((p) => p.id === id) || {}).nombre || id;
   const fotosTexto = Object.entries(fotosYa).map(([id, t]) => `${nombreProd(id)} (id ${id}, ${horaCO(t)})`).join("; ");
-  const susPedidos = await pedidosDelCliente(env, tel).catch(() => []);
+  // En Facebook el número lo escribe el cliente (puede ser el de otra persona): no se muestran pedidos con él
+  const susPedidos = canal ? [] : await pedidosDelCliente(env, tel).catch(() => []);
   const moneda = pais.iso && pais.iso !== "CO" ? monedaDe(pais.iso) : "COP";
   const sistema = `${CONOCIMIENTO.replaceAll("{NOMBRE}", N)}
 
 DATOS DE LA TIENDA (hoy)
 ${datosTienda(env, productos)}
 Hoy es ${fechaCO(ahora)} (hora de Colombia), ${enHorario(ahora) ? "dentro" : "FUERA"} del horario de atención. Mañana es ${diaCO(ahora + 86400e3)}.
-Para decir qué día es hoy, mañana o un día de la semana, usa SOLO esta fecha: nunca calcules tú el día de la semana.`;
+Para decir qué día es hoy, mañana o un día de la semana, usa SOLO esta fecha: nunca calcules tú el día de la semana.${canal ? "\n\n" + conocimientoCanal(red) : ""}`;
   const llamadaAg = (() => { const e = perfilAntes.llamadaEvento; return e && Date.parse(e.inicio) > Date.now() - 15 * 60000 ? e : null; })();
   const ultimosAgente = hist.filter((x) => x.direction === "outgoing" && delAgente(x) && textoDe(x)).slice(-3).map(textoDe);
   const pedido = `CLIENTE
-- Nombre en WhatsApp: ${nombre || "(desconocido)"}
-- País por el número: ${pais.nombre}${moneda !== "COP" ? ` (cliente internacional: precios en ${moneda}${moneda !== "USD" ? " y USD" : ""}, con las herramientas)` : ""}
+- Nombre en ${red}: ${nombre || "(desconocido)"}
+${canal ? `- Número de WhatsApp que dio el cliente: ${tel ? "+" + tel : "ninguno todavía"}
+- País (lo dijo el cliente)` : "- País por el número"}: ${canal && !pais.iso ? "no se sabe: pregúntaselo antes de dar precios" : pais.nombre}${moneda !== "COP" ? ` (cliente internacional: precios en ${moneda}${moneda !== "USD" ? " y USD" : ""}, con las herramientas)` : ""}
 - Idioma de la conversación: ${idiomaAntes ? `${IDIOMAS[idiomaAntes] || idiomaAntes}. Escribe TODO el mensaje en ${IDIOMAS[idiomaAntes] || idiomaAntes}, aunque estas instrucciones y los datos estén en español. Cámbialo solo si el cliente ahora escribe en otro idioma o te pide otro.` : idiomaCliente ? `${IDIOMAS[idiomaCliente] || idiomaCliente} (por lo que escribe el cliente). Respóndele en ese idioma.` : "aún no se sabe: respóndele en el idioma en que te escribe el cliente."}
 - ¿Ya había escrito antes?: ${previo ? "sí, tiene historial con el negocio" : "no, parece cliente nuevo"}
 - Primera respuesta tuya en este chat: ${primera ? "sí (preséntate)" : "no"}
@@ -696,7 +752,7 @@ Para decir qué día es hoy, mañana o un día de la semana, usa SOLO esta fecha
 - Llamada agendada con Alexander: ${llamadaAg ? `${llamadaAg.cuando} (ya está CONFIRMADA: no se la vuelvas a confirmar salvo que el cliente pregunte; si quiere cambiarla: horarios_llamada y agendar_llamada con la nueva hora, se mueve la misma cita; si ya no la quiere: cancelar_llamada)` : "ninguna"}
 - Fotos ya enviadas en este chat: ${fotosTexto || "ninguna"}
 - Tus últimos mensajes en este chat (NO los repitas ni repitas su idea): ${ultimosAgente.length ? ultimosAgente.map((t) => `"${t.replace(/\s+/g, " ").slice(0, 160)}"`).join(" · ") : "ninguno"}
-- Pedidos de este cliente (buscados por su número de WhatsApp): ${susPedidos.length ? "\n" + susPedidos.map((x) => "  • " + x).join("\n") : "ninguno registrado con este número"}
+- Pedidos de este cliente (buscados por su número de WhatsApp): ${canal ? "no se pueden ver desde aquí" : susPedidos.length ? "\n" + susPedidos.map((x) => "  • " + x).join("\n") : "ninguno registrado con este número"}
 ${campana ? `- Llegó por el anuncio: ${campana}\n` : ""}${imagenes.length ? `- El cliente mandó ${imagenes.length} foto(s): las ves abajo, junto con fotos de referencia de nuestro catálogo. Míralas y compáralas.\n` : ""}
 HISTORIAL (lo más antiguo arriba; NEGOCIO incluye mensajes de Alexander y del asistente)
 ${hist.slice(-HISTORIAL).map((x) => lineaHistorial(x, { fotosMsg, porId: new Map(hist.filter((y) => y.id).map((y) => [y.id, y])) })).join("\n")}
@@ -709,7 +765,7 @@ ${esSeguimiento ? `SEGUIMIENTO: el cliente no ha vuelto a escribir desde tu últ
     ...productos.filter((p) => !agotado(p)).slice(0, 12).flatMap((p) => [{ type: "text", text: `${p.id} → ${p.nombre}` }, { type: "image", source: { type: "url", url: fotoProducto(p) } }])]
     : pedido;
 
-  const ctxH = { pais: pais.iso, paisNombre: pais.nombre, tel, cid, nombreWA: nombre, registro: herramientas, llamadaActual: llamadaAg, idioma: idiomaAntes, idiomaTurno, ultimosAgente };
+  const ctxH = { canal, guardarDatos: (d) => s.put("datosCliente", d), pais: pais.iso, paisNombre: pais.nombre, tel, cid, nombreWA: nombre, registro: herramientas, llamadaActual: llamadaAg, idioma: idiomaAntes, idiomaTurno, ultimosAgente };
   let decision;
   try { decision = await pensar(env, sistema, contenido, ctxH); }
   catch (e) { // si una foto de referencia no se pudo cargar, se intenta solo con las fotos del cliente
@@ -718,6 +774,7 @@ ${esSeguimiento ? `SEGUIMIENTO: el cliente no ha vuelto a escribir desde tu últ
     decision = await pensar(env, sistema, contenido.filter((b) => !(b.type === "image" && b.source.type === "url")), ctxH);
   }
   if (decision.entendi) herramientas.unshift("entendió: " + String(decision.entendi).replace(/\s+/g, " ").slice(0, 200));
+  if (canal && ctxH.tel) ev.telCliente = ctxH.tel;
   const idioma = idiomaValido(decision.idioma) || idiomaAntes || idiomaCliente || "es";
   const T2 = textos(idioma);
 
@@ -744,6 +801,7 @@ ${esSeguimiento ? `SEGUIMIENTO: el cliente no ha vuelto a escribir desde tu últ
   }
   else if (primera && texto && !avisaIA(texto)) { const i = texto.toLowerCase().indexOf(N.toLowerCase()); texto = texto.slice(0, i + N.length) + (idioma === "es" || idioma === "pt" ? " (IA)" : " (AI)") + texto.slice(i + N.length); }
   texto = jefe(texto, idioma); // "mi jefe Alexander", no "Alexander" a secas
+  if (canal) texto = sinNegrita(texto); // Messenger e Instagram muestran los asteriscos tal cual
   // Fotos: no se repiten las ya enviadas en este chat, salvo que el cliente las pida de nuevo (reenviar_fotos)
   const pedidas = [...new Set((decision.no_responder ? [] : decision.fotos || []).filter((id) => productos.some((p) => p.id === id)))];
   const fotos = (decision.reenviar_fotos ? pedidas : pedidas.filter((id) => !fotosYa[id])).slice(0, MAX_FOTOS);
@@ -765,11 +823,11 @@ ${esSeguimiento ? `SEGUIMIENTO: el cliente no ha vuelto a escribir desde tu últ
   if (decision.ceder) {
     await s.put("humanoHasta", Date.now() + horasHumano(env) * 3600e3);
     const etiqueta = etiquetaLead(decision.temperatura);
-    await avisarTelegram(env, ev, `🤝 <b>Te paso un cliente de WhatsApp</b>${etiqueta ? ` · ${etiqueta}` : ""}`, decision.motivo_cesion, decision.resumen, texto);
-    await central(env, "agregar", { tipo: "cedido", cid, tel, nombre, motivo: decision.motivo_cesion, resumen: decision.resumen, temperatura: temperaturaValida(decision.temperatura) });
+    await avisarTelegram(env, ev, `🤝 <b>Te paso un cliente de ${red}</b>${etiqueta ? ` · ${etiqueta}` : ""}`, decision.motivo_cesion, decision.resumen, texto);
+    await central(env, "agregar", { tipo: "cedido", canal, cid, tel: ctxH.tel, nombre, motivo: decision.motivo_cesion, resumen: decision.resumen, temperatura: temperaturaValida(decision.temperatura) });
   } else if (decision.avisar) {
     await avisarTelegram(env, ev, "👀 <b>Pendiente de este cliente</b> (el agente sigue atendiendo)", decision.motivo_aviso, decision.resumen, texto);
-    await central(env, "agregar", { tipo: "aviso", cid, tel, nombre, motivo: decision.motivo_aviso, resumen: decision.resumen });
+    await central(env, "agregar", { tipo: "aviso", canal, cid, tel: ctxH.tel, nombre, motivo: decision.motivo_aviso, resumen: decision.resumen });
   }
 
   await anotar(env, { ...resumenEv(ev), decision: `${esSeguimiento ? "seguimiento: " : ""}${enviados.length ? `respondió (${enviados.filter(Boolean).length} mensaje(s))` : "no respondió (no hacía falta)"}${decision.ceder ? ", cedió a Alexander: " + (decision.motivo_cesion || "") : ""}${decision.avisar ? ", avisó a Alexander" : ""}`,
@@ -787,7 +845,7 @@ ${esSeguimiento ? `SEGUIMIENTO: el cliente no ha vuelto a escribir desde tu últ
   {
     const antes = (await s.get("perfil")) || {};
     const perfil = {
-      ...antes, nombre: nombre || antes.nombre, telefono: tel, pais: pais.iso || antes.pais, conversacion: cid, idioma,
+      ...antes, nombre: nombre || antes.nombre, telefono: ctxH.tel, ...(canal ? { canal } : {}), pais: ctxH.pais || antes.pais, conversacion: cid, idioma,
       primerContacto: antes.primerContacto || new Date(tiempoDe(hist[0]) || ahora).toISOString(), ultimoContacto: new Date(ahora).toISOString(),
       anuncio: campana || antes.anuncio || "", resumen: decision.resumen || antes.resumen || "",
       cesiones: (antes.cesiones || 0) + (decision.ceder ? 1 : 0), respuestasAgente: (antes.respuestasAgente || 0) + (enviados.length ? 1 : 0),
@@ -798,11 +856,11 @@ ${esSeguimiento ? `SEGUIMIENTO: el cliente no ha vuelto a escribir desde tu últ
     };
     await s.put("perfil", perfil);
     // CRM central (otro módulo): si existe, se le pasa la ficha del contacto
-    if (H.registrarContacto) await H.registrarContacto(env, { tel, cid, nombre: perfil.nombre || "", pais: perfil.pais || "", resumen: perfil.resumen, temperatura: perfil.temperatura || "", idioma, productos: pedidas, humano: Boolean(decision.ceder) }).catch((e) => console.log("CRM", e && e.message));
+    if (H.registrarContacto && (!canal || ctxH.tel)) await H.registrarContacto(env, { tel: ctxH.tel, ...(canal ? { tipo: canal } : { cid }), nombre: perfil.nombre || "", pais: perfil.pais || "", resumen: perfil.resumen, temperatura: perfil.temperatura || "", idioma, productos: pedidas, humano: Boolean(decision.ceder) }).catch((e) => console.log("CRM", e && e.message));
   }
   // El cliente confirmó la compra: el pedido se crea solo en la app (nombre, celular, ciudad, dirección, productos y total)
   if (!esSeguimiento && (decision.pedido_confirmado || (decision.ceder && /va a pagar/i.test(decision.motivo_cesion || "")))) {
-    await armarPedido(env, { cid, cuenta, tel, nombre, origen: "talia", hist });
+    await armarPedido(env, { canal, cid, cuenta, tel: ctxH.tel, nombre, origen: "talia", hist });
   }
 }
 
@@ -1043,7 +1101,7 @@ function firmaAudio(buf) {
 
 async function avisarTelegram(env, ev, titulo, motivo, resumen, respuesta) {
   if (!H || !H.telegram) return;
-  const m = ev.message || {}, tel = telefonoDe(m, ev.conversation);
+  const m = ev.message || {}, tel = telefonoDe(m, ev.conversation) || ev.telCliente || "", canal = canalDe(m);
   const nombre = (m.sender || {}).name || (ev.conversation || {}).participantName || "Cliente";
   const partes = [titulo, `<b>Cliente:</b> ${esc(nombre)}${tel ? ` (+${tel})` : ""}`];
   if (motivo) partes.push(`<b>Motivo:</b> ${esc(motivo)}`);
@@ -1051,6 +1109,7 @@ async function avisarTelegram(env, ev, titulo, motivo, resumen, respuesta) {
   const ultimo = textoDe(m);
   if (ultimo) partes.push(`<b>Último mensaje:</b> “${esc(ultimo.slice(0, 300))}”`);
   if (respuesta) partes.push(`<b>El agente respondió:</b> “${esc(respuesta.slice(0, 300))}”`);
+  if (canal) partes.push(`<b>Canal:</b> ${nombreCanal(canal)}. Respóndele en la bandeja de tu página de Facebook (Meta Business Suite).`);
   if (tel) partes.push(`https://wa.me/${tel}`);
   await H.telegram(env, partes.join("\n"));
 }
@@ -1164,14 +1223,19 @@ const HERRAMIENTAS = [
       resumen: { type: "string", description: "Una línea para Alexander: qué quiere el cliente (producto, cantidad aproximada, ciudad) y en qué va" },
       temperatura: { type: "string", enum: ["caliente", "tibio", "frio"], description: "Al ceder o agendar: qué tan listo está el cliente para comprar" } } } },
 ];
+// Solo en Messenger e Instagram: allá no se ve el número del cliente, así que el país y el WhatsApp los dice él
+const HERRAMIENTA_DATOS = { name: "datos_cliente", description: "Guarda el país y el número de WhatsApp que el cliente ESCRIBIÓ en este chat. Úsala apenas diga su país o su ciudad (antes de cotizar: de eso depende la moneda) y apenas dé su número (antes de agendar una llamada). Nunca inventes ni supongas estos datos.",
+  input_schema: { type: "object", properties: {
+    pais: { type: "string", description: "Código ISO de 2 letras del país del cliente, ej. CO, CR, EC, PE, MX" },
+    telefono: { type: "string", description: "Número de WhatsApp tal como lo escribió el cliente" } } } };
 // Las herramientas que mandan mensajes en otro idioma revisan el idioma con esto
 const IDIOMA_REVISABLE = new Set(["es", "en", "pt"]);
 
-async function llamarModelo(env, sistema, mensajes, eleccion) {
+async function llamarModelo(env, sistema, mensajes, eleccion, canal = "") {
   const r = await fetch(ANTHROPIC, {
     method: "POST", signal: AbortSignal.timeout(45000),
     headers: { "content-type": "application/json", "x-api-key": env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01" },
-    body: JSON.stringify({ model: env.ANTHROPIC_MODEL || MODELO_DEFECTO, max_tokens: 1500, system: sistema, messages: mensajes, tools: HERRAMIENTAS, tool_choice: eleccion }),
+    body: JSON.stringify({ model: env.ANTHROPIC_MODEL || MODELO_DEFECTO, max_tokens: 1500, system: sistema, messages: mensajes, tools: canal ? [HERRAMIENTA_DATOS, ...HERRAMIENTAS] : HERRAMIENTAS, tool_choice: eleccion }),
   });
   if (!r.ok) throw new Error(`Modelo ${r.status} ${(await r.text()).slice(0, 200)}`);
   return r.json();
@@ -1188,7 +1252,7 @@ async function pensar(env, sistema, pedido, ctx) {
   let revisado = false;
   for (let ronda = 0; ronda < MAX_RONDAS; ronda++) {
     const ultima = ronda === MAX_RONDAS - 1;
-    const res = await llamarModelo(env, sistema, mensajes, ultima ? { type: "tool", name: "responder" } : { type: "any" });
+    const res = await llamarModelo(env, sistema, mensajes, ultima ? { type: "tool", name: "responder" } : { type: "any" }, ctx.canal);
     const usos = (res.content || []).filter((b) => b.type === "tool_use");
     const fin = usos.find((u) => u.name === "responder");
     if (fin) {
@@ -1316,6 +1380,21 @@ export async function ejecutar(nombre, inp, env, ctx = {}) {
   const T = H.Tienda, C = T.Calculo;
   const reg = (txt) => { if (ctx.registro) ctx.registro.push(`${nombre}: ${txt}`); };
   if (nombre === "horarios_llamada" || nombre === "agendar_llamada" || nombre === "cancelar_llamada") return llamada(nombre, inp, env, ctx, reg);
+  if (nombre === "datos_cliente") {
+    if (!ctx.canal) return { ok: false, error: "Esa herramienta no aplica en WhatsApp." };
+    const pais = String(inp.pais || "").trim().toUpperCase(), escrito = String(inp.telefono || "").trim();
+    if (pais && paisPorIso(pais).iso) { ctx.pais = pais; ctx.paisNombre = paisPorIso(pais).nombre; }
+    let error = "";
+    if (escrito) {
+      const t = numeroConIndicativo(escrito, ctx.pais);
+      if (t) { ctx.tel = t; if (!ctx.pais) { const p = paisPorNumero(t); ctx.pais = p.iso; ctx.paisNombre = p.iso ? p.nombre : ""; } }
+      else error = "El número no se entiende completo: pídeselo otra vez con el indicativo del país (por ejemplo +57 para Colombia).";
+    }
+    if (ctx.guardarDatos) await ctx.guardarDatos({ pais: ctx.pais || "", tel: ctx.tel || "" });
+    reg(`${ctx.pais ? "país " + ctx.pais : "sin país"}, ${ctx.tel ? "con número" : "sin número"}`);
+    const sinEnvio = Boolean((T.NEGOCIO.paisesSinEnvio || {})[ctx.pais]);
+    return { ok: !error, ...(error ? { error } : {}), ...(sinEnvio ? { sin_envio: true, nota: "A ese país NO se envía: díselo con amabilidad antes de hablar de precios." } : {}), pais: ctx.paisNombre || "", telefono: ctx.tel ? "+" + ctx.tel : "", moneda: ctx.pais && ctx.pais !== "CO" ? `cliente internacional: precios en ${monedaDe(ctx.pais)} y USD, con las herramientas` : "pesos colombianos" };
+  }
   if (nombre === "convertir_moneda") {
     const internacional = Boolean(ctx.pais && ctx.pais !== "CO");
     const r = await convertirMoneda(env, Number(inp.monto), inp.de, inp.a, internacional).catch(() => null);
@@ -1481,7 +1560,7 @@ async function llamada(nombre, inp, env, ctx, reg) {
   const actual = ctx.llamadaActual; // { id, inicio, cuando } si el cliente ya tiene una cita
   if (nombre === "cancelar_llamada") {
     if (!actual || !actual.id) { reg("no hay llamada para cancelar"); return { ok: false, error: "Este cliente no tiene una llamada agendada en el calendario." }; }
-    const r = await agendaEnOrden(env, "cancelar", { eventoId: actual.id, nombre: String(ctx.nombreWA || "cliente").slice(0, 80), celular: "+" + String(ctx.tel || "").replace(/\D/g, ""), cuando: actual.cuando, motivo: String(inp.motivo || "").slice(0, 160), origen: `WhatsApp (${nombreAgente(env)})` })
+    const r = await agendaEnOrden(env, "cancelar", { eventoId: actual.id, nombre: String(ctx.nombreWA || "cliente").slice(0, 80), celular: "+" + String(ctx.tel || "").replace(/\D/g, ""), cuando: actual.cuando, motivo: String(inp.motivo || "").slice(0, 160), origen: `${nombreCanal(ctx.canal)} (${nombreAgente(env)})` })
       .catch((e) => ({ ok: false, error: String((e && e.message) || e).slice(0, 120) }));
     if (!r.ok) { reg(`FALLA ${r.error}`); return { ok: false, error: "No pude cancelar la llamada ahora: dile que Alexander la cancela y marca avisar = true." }; }
     ctx.llamadaEvento = null; ctx.llamadaCancelada = true; reg(`cancelada (${actual.cuando})`);
@@ -1492,7 +1571,7 @@ async function llamada(nombre, inp, env, ctx, reg) {
   const cliente = String(inp.nombre || ctx.nombreWA || "").trim().slice(0, 80);
   const tel = String(ctx.tel || "").replace(/\D/g, "");
   if (!cliente) return { ok: false, error: "Falta el nombre del cliente: pregúntaselo." };
-  if (tel.length < 8) { reg("sin número del cliente"); return { ok: false, error: "No tengo el número del cliente para la llamada: ofrécele pasarle el chat a Alexander." }; }
+  if (tel.length < 8) { reg("sin número del cliente"); return { ok: false, error: ctx.canal ? "Falta el número del cliente: pídeselo (con el indicativo si no es de Colombia), guárdalo con datos_cliente y agenda." : "No tengo el número del cliente para la llamada: ofrécele pasarle el chat a Alexander." }; }
   const celular = "+" + tel, tema = String(inp.tema || "").trim().slice(0, 200), N = nombreAgente(env);
   const temperatura = temperaturaValida(inp.temperatura), etiqueta = etiquetaLead(temperatura);
   const interes = String(inp.interes || "").trim().slice(0, 160), ciudad = String(inp.ciudad || "").trim().slice(0, 80);
@@ -1501,8 +1580,8 @@ async function llamada(nombre, inp, env, ctx, reg) {
   if (/^\d{4}-\d{2}-\d{2}$/.test(String(inp.dia || "")) && Number.isInteger(minutos) && H.reservarLlamada) {
     const mover = Boolean(actual && actual.id);
     const r = await agendaEnOrden(env, mover ? "mover" : "reservar", mover
-      ? { eventoId: actual.id, nombre: cliente, pais: ctx.paisNombre || "", celular, dia: String(inp.dia), hora: minutos, cuandoAntes: actual.cuando, origen: `WhatsApp (${N})` }
-      : { nombre: cliente, pais: ctx.paisNombre || "", celular, dia: String(inp.dia), hora: minutos, productos: interes ? [interes] : [], nota, etiqueta, temperatura, origen: `WhatsApp (agendada por ${N})`, cid: ctx.cid })
+      ? { eventoId: actual.id, nombre: cliente, pais: ctx.paisNombre || "", celular, dia: String(inp.dia), hora: minutos, cuandoAntes: actual.cuando, origen: `${nombreCanal(ctx.canal)} (${N})` }
+      : { nombre: cliente, pais: ctx.paisNombre || "", celular, dia: String(inp.dia), hora: minutos, productos: interes ? [interes] : [], nota, etiqueta, temperatura, origen: `${nombreCanal(ctx.canal)} (agendada por ${N})`, ...(ctx.canal ? {} : { cid: ctx.cid }) })
       .catch((e) => ({ ok: false, estado: 502, error: String((e && e.message) || e).slice(0, 120) }));
     if (r.ok) {
       ctx.llamada = r.cuando; ctx.llamadaEvento = { id: r.eventoId || (actual && actual.id) || "", inicio: r.inicio, cuando: r.cuando };
@@ -1522,7 +1601,7 @@ async function llamada(nombre, inp, env, ctx, reg) {
   const pref = String(inp.preferencia || "").trim().slice(0, 120) || (inp.dia && Number.isInteger(minutos) ? `${inp.dia} a las ${hora12(`${Math.floor(minutos / 60)}:${minutos % 60}`)}` : "");
   if (!pref) return { ok: false, error: "Pregúntale qué día y a qué hora le queda bien la llamada." };
   const enviado = H.telegram && await H.telegram(env, [
-    `📞 <b>SOLICITUD DE LLAMADA</b> (WhatsApp)${etiqueta ? ` · ${etiqueta}` : ""}`,
+    `📞 <b>SOLICITUD DE LLAMADA</b> (${nombreCanal(ctx.canal)})${etiqueta ? ` · ${etiqueta}` : ""}`,
     `<b>${esc(cliente)}</b>${ctx.paisNombre ? " · " + esc(ctx.paisNombre) : ""}`,
     `📱 ${esc(celular)} · <a href="https://wa.me/${tel}">WhatsApp</a>`,
     `🗓 Prefiere: ${esc(pref)}`,
@@ -1532,7 +1611,7 @@ async function llamada(nombre, inp, env, ctx, reg) {
   ].filter(Boolean).join("\n")).catch(() => false);
   if (!enviado) { reg("FALLA no se pudo avisar por Telegram"); return { ok: false, error: "No pude agendar ahora: ofrécele pasarle el chat a Alexander." }; }
   ctx.llamada = "pendiente de confirmar: " + pref; reg(`solicitud enviada (${pref})`);
-  await central(env, "agregar", { tipo: "solicitud_llamada", cid: ctx.cid, tel, nombre: cliente, motivo: pref, resumen: [interes, nota].filter(Boolean).join(" · "), temperatura });
+  await central(env, "agregar", { tipo: "solicitud_llamada", canal: ctx.canal || "", cid: ctx.cid, tel, nombre: cliente, motivo: pref, resumen: [interes, nota].filter(Boolean).join(" · "), temperatura });
   return { ok: true, confirmada: false, nota: "Dile que ya le pasaste la solicitud a Alexander y que él lo llama en ese horario o le confirma la hora por aquí." };
 }
 
@@ -1544,6 +1623,7 @@ export async function diagnosticoWhatsApp(request, env) {
   const r = {
     modo: modoAgente(env),
     modelo: env.ANTHROPIC_MODEL || MODELO_DEFECTO,
+    facebook: { messenger: modoAgente({ AGENTE_ACTIVO: env.AGENTE_MESSENGER }), comentarios: modoComentarios(env), redes: ["facebook", "instagram"].filter((x) => redActiva(env, x)), personasDePrueba: lista(env.AGENTE_PRUEBA_FACEBOOK).length },
     nombre: nombreAgente(env),
     configurado: { ZERNIO_WEBHOOK_SECRET: Boolean(env.ZERNIO_WEBHOOK_SECRET), ZERNIO_API_KEY: Boolean(env.ZERNIO_API_KEY), ANTHROPIC_API_KEY: Boolean(env.ANTHROPIC_API_KEY),
       PAGO_NEQUI: Boolean(env.PAGO_NEQUI), ENVIA_TOKEN: Boolean(env.ENVIA_TOKEN), memoria_por_chat: Boolean(env.CONVERSACIONES_WA), transcripcion_audios: Boolean(env.AI), agenda_llamadas: Boolean(env.GOOGLE_CUENTA_SERVICIO), telegram: Boolean(env.TELEGRAM_TOKEN && env.TELEGRAM_CHAT_ID) },

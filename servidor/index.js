@@ -26,6 +26,7 @@ import { cuentaServicio, calendarioId, ocupado, crearEvento, moverEvento, borrar
 import { enviarConfirmacion, correoValido } from "./correo.js";
 import { crearPQR, consultarPQR } from "./pqr.js";
 import { atenderWhatsApp, diagnosticoWhatsApp, conectarAgente, modoAgente, ConversacionWA, agendaEnOrden, central } from "./agente.js";
+import { paginaAprobar } from "./comentarios.js";
 import { notificar, desdeTelegram } from "./notificaciones.js";
 import { conectarCatalogo, estadoPublico, actualizarProductos, servirFoto, scriptTienda, catalogoVivo, fichaProducto, buscarProductos, registrarContacto } from "./catalogo-vivo.js";
 import { conectarPedidoChat, crearPedidoDeChat } from "./pedido-chat.js";
@@ -93,6 +94,7 @@ export default {
       // Disponibilidad de cada producto para la tienda (oculto, disponible o por encargo; sin cantidades)
       if (ruta === "/api/catalogo" && request.method === "GET") return new Response(JSON.stringify(await estadoPublico(env)), { headers: { ...CABECERAS, "Cache-Control": "public, max-age=60" } });
       if (ruta === "/api/whatsapp") return await atenderWhatsApp(request, env);
+      if (ruta === "/api/comentarios/aprobar") return await paginaAprobar(request, env); // enlace que llega por Telegram en modo borrador
       if (ruta === "/api/whatsapp/diagnostico") return await diagnosticoWhatsApp(request, env);
       if (ruta === "/api/mp-webhook") return await webhookMercadoPago(request, url, env, ctx);
       if (ruta === "/api/sistecredito/confirmacion") return await confirmacionSistecredito(request, url, env);
