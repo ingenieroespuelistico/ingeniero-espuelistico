@@ -12,6 +12,8 @@
 //   registrarContacto(env, datos) → crea o actualiza el contacto del CRM y guarda la interacción
 // Lo que usa la app de pedidos: atenderCatalogoAdmin (rutas /api/admin/catalogo/...).
 
+import { llenarFicha } from "./ia.js";
+
 let H = { Tienda: null, FOTOS: {} };
 export function conectarCatalogo(herramientas) { H = { ...H, ...herramientas }; }
 
@@ -414,6 +416,34 @@ export async function listarNuevos(env) {
   return r.results.map((f) => ({ ...f, datos: JSON.parse(f.datos) }));
 }
 
+/* ---------------- Descripción con IA ---------------- */
+const FICHA_TEXTO = { name: "ficha", description: "Textos del producto para la tienda", input_schema: { type: "object", required: ["detalle", "descripcion"], properties: {
+  detalle: { type: "string", description: "Frase corta debajo del nombre, máximo 60 caracteres, sin punto final" },
+  descripcion: { type: "string", description: "2 a 4 frases, máximo 450 caracteres" } } } };
+export async function describirProducto(env, { id, datos = {}, notas } = {}) {
+  const nombre = texto(datos.nombre, 80);
+  if (nombre.length < 3) return { ok: false, error: "Escriba primero el nombre del producto." };
+  const opciones = (Array.isArray(datos.variantes) ? datos.variantes : []).map((v) => texto(v && v.nombre, 60)).filter(Boolean).slice(0, 30);
+  const hechos = [`Nombre: ${nombre}`, texto(notas, 600) && `Lo que cuenta el dueño: ${texto(notas, 600)}`,
+    datos.tipo === "espuela" && datos.medidas && `Medidas en líneas: ${texto(datos.medidas, 100)}`, datos.dureza && `Dureza: ${texto(datos.dureza, 30)}`,
+    opciones.length && `Opciones: ${opciones.join(", ")}`, datos.descripcion && `Descripción actual (mejórela): ${texto(datos.descripcion, 1500)}`].filter(Boolean).join("\n");
+  let foto = null;
+  const db = id ? await base(env) : null;
+  if (db) foto = await db.prepare("SELECT url FROM fotos WHERE producto_id = ? ORDER BY orden, id LIMIT 1").bind(String(id)).first();
+  const ejemplos = productosFijos().filter((p) => !p.dinamico && p.descripcion).slice(0, 3).map((p) => `- ${p.nombre}: ${p.descripcion}`).join("\n");
+  const pedir = (conFoto) => llenarFicha(env, { ficha: FICHA_TEXTO, maximo: 700,
+    sistema: `Escribe los textos de producto de la tienda Ingeniero Espuelístico (taller de Ibagué, Colombia; espuelas para gallos y accesorios). Español de Colombia, claro, concreto y vendedor sin exagerar.
+Use SOLO los datos que recibe y lo que se ve con claridad en la foto. No invente materiales, medidas, dureza, duración, garantías, premios, precios ni tiempos de entrega. No use la palabra "certificada". Sin emojis ni signos de exclamación.
+Así están escritos los productos actuales:
+${ejemplos}`,
+    contenido: conFoto ? [{ type: "text", text: hechos }, { type: "image", source: { type: "url", url: absoluta(foto.url) } }] : hechos });
+  let r;
+  try { r = await pedir(Boolean(foto)).catch((e) => { if (!foto) throw e; return pedir(false); }); }
+  catch (e) { console.error("descripción", e && e.message); return { ok: false, error: /ANTHROPIC_API_KEY/.test(e.message) ? e.message : "La IA no respondió. Intente de nuevo." }; }
+  const descripcion = texto(r.descripcion, 1500);
+  return descripcion ? { ok: true, descripcion, detalle: texto(r.detalle, 120) } : { ok: false, error: "La IA no escribió la descripción. Intente de nuevo." };
+}
+
 /* ---------------- Fotos en R2 ---------------- */
 const TIPOS_FOTO = { "image/webp": "webp", "image/jpeg": "jpg", "image/png": "png" };
 export const MAX_FOTO = 4 * 1024 * 1024;
@@ -533,6 +563,12 @@ export async function atenderCatalogoAdmin(request, ruta, env, h) {
     const b = await h.leerJSON(request);
     if (!b) return h.error("Solicitud inválida");
     const r = await guardarNuevo(env, { id: b.id, datos: b.datos });
+    return r.ok ? h.json(r) : h.error(r.error);
+  }
+  if (post && ruta === "catalogo/describir") {
+    const b = await h.leerJSON(request);
+    if (!b) return h.error("Solicitud inválida");
+    const r = await describirProducto(env, b);
     return r.ok ? h.json(r) : h.error(r.error);
   }
   if (post && ruta === "catalogo/publicar") {

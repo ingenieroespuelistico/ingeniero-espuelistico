@@ -3,7 +3,8 @@
 // Notas de voz: Workers AI (enlace "AI") pasa el audio a texto y lo convierte en acciones; nada se aplica sin confirmar.
 
 import { atenderCatalogoAdmin } from "./catalogo-vivo.js";
-import { ETAPAS, leerPedido, leerCliente, guardarPedido, registrarCliente, dinero } from "./pedidos.js";
+import { ETAPAS, leerPedido, leerCliente, guardarPedido, registrarCliente, descontarCliente, eliminarPedido, restaurarPedido, borrarDelTodo, dinero } from "./pedidos.js";
+import { crearPedidoDeChat } from "./pedido-chat.js";
 import { listarPQR, leerPQR, actualizarPQR, TIPOS_PQR, ESTADOS_PQR } from "./pqr.js";
 import { central, enviarDesdeApp, liberarChat, nombreAgente } from "./agente.js";
 import { clavesVapid, estadoPush, suscribir, quitar, notificar } from "./notificaciones.js";
@@ -112,7 +113,7 @@ export async function atenderAdmin(request, url, env, h) {
   if (get && ruta === "cliente") {
     const cel = celularE164(url.searchParams.get("cel"));
     const c = await leerCliente(env, cel);
-    const pedidos = (await resumenes(env)).filter((p) => p.c === cel);
+    const pedidos = (await resumenes(env)).filter((p) => p.c === cel && p.e !== "eliminado");
     if (!c && !pedidos.length) return h.error("No encontramos ese cliente", 404);
     return h.json({ ok: true, cliente: c || { celular: cel, nombre: pedidos[0].n }, pedidos });
   }
@@ -121,6 +122,30 @@ export async function atenderAdmin(request, url, env, h) {
     if (!b) return h.error("Solicitud inválida");
     const r = await actualizarPedido(env, limpio(b.id, 30), b.cambios || {});
     return r.ok ? h.json(r) : h.error(r.error, r.estado || 400);
+  }
+  // Papelera: { ids, accion: "eliminar" | "restaurar" | "definitivo" }
+  if (post && ruta === "papelera") {
+    const b = await h.leerJSON(request);
+    const hacer = { eliminar: eliminarPedido, restaurar: restaurarPedido, definitivo: borrarDelTodo }[b && b.accion];
+    const ids = b && Array.isArray(b.ids) ? [...new Set(b.ids.map((x) => limpio(x, 30)).filter(Boolean))] : [];
+    if (!hacer || !ids.length || ids.length > 30) return h.error("Solicitud inválida");
+    let hechos = 0, falla = "";
+    for (const id of ids) { const r = await hacer(env, id); if (r.ok) hechos++; else falla = r.error; }
+    return hechos ? h.json({ ok: true, hechos, fallidos: ids.length - hechos }) : h.error(falla);
+  }
+  // Arma un pedido leyendo el chat de WhatsApp: { pendiente } (tarjeta de Chats), { pedido } (volver a leer) o { celular }
+  if (post && ruta === "pedido-de-chat") {
+    const b = (await h.leerJSON(request)) || {};
+    let chat = null;
+    if (b.pendiente) chat = (((await central(env, "listar")) || {}).items || []).find((x) => x.id === b.pendiente);
+    let tel = chat ? chat.tel : celularE164(b.celular).replace(/\D/g, "");
+    if (b.pedido) { const p = await leerPedido(env, limpio(b.pedido, 30)); if (p) { tel = String((p.cliente || {}).celular || "").replace(/\D/g, ""); chat = p.chat ? { cid: p.chat.cid } : null; } }
+    const dir = tel ? ((await central(env, "buscar", { tel })) || {}).entrada : null;
+    const cid = (chat && chat.cid) || (dir && dir.cid);
+    if (!cid) return h.error("No encontramos un chat con ese celular en el WhatsApp del negocio.", 404);
+    const r = await crearPedidoDeChat(env, { cid, cuenta: dir && dir.cuenta, tel, nombre: (chat && chat.nombre) || (dir && dir.nombre) || "", origen: "app" })
+      .catch((e) => { console.error("pedido de chat", e && e.message); return { ok: false, error: "No se pudo leer el chat en este momento. Intente de nuevo." }; });
+    return r.ok ? h.json(r) : h.error(r.error);
   }
   if (post && ruta === "nuevo") {
     const b = await h.leerJSON(request);
@@ -145,6 +170,12 @@ export async function atenderAdmin(request, url, env, h) {
     if (b.accion === "devolver" && it.cid) await liberarChat(env, it.cid);
     await central(env, "cerrar", { id: it.id, como: b.accion === "devolver" ? "devuelto a la asistente" : "resuelto" });
     return h.json({ ok: true });
+  }
+  if (post && ruta === "pendientes-listos") {
+    const b = await h.leerJSON(request);
+    if (!b || !Array.isArray(b.ids) || !b.ids.length || b.ids.length > 300) return h.error("Solicitud inválida");
+    const r = await central(env, "cerrar", { ids: b.ids.map(String), como: "resuelto" });
+    return r.ok ? h.json(r) : h.error("No se pudo guardar. Intente de nuevo.", 502);
   }
   if (post && ruta === "voz") return voz(request, env, h);
   if (post && ruta === "aplicar") {
@@ -184,8 +215,15 @@ async function entrar(request, env, h) {
 async function actualizarPedido(env, id, cambios) {
   const p = await leerPedido(env, id);
   if (!p) return { ok: false, error: "No encontramos ese pedido", estado: 404 };
+  if (p.etapa === "eliminado") return { ok: false, error: "Ese pedido está en la papelera. Restáurelo primero." };
   const notas = [];
   const antes = p.etapa;
+  if (cambios.datos && typeof cambios.datos === "object") {
+    const r = await corregirDatos(env, p, cambios.datos);
+    if (!r.ok) return r;
+    notas.push("Datos del pedido corregidos");
+  }
+  if (cambios.revisado && p.revisar) { p.revisar = false; p.faltan = []; if (!cambios.datos) notas.push("Datos revisados"); }
   if (cambios.pago && typeof cambios.pago === "object") {
     const monto = numero(cambios.pago.monto, 1e10);
     const medio = limpio(cambios.pago.medio, 40) || "transferencia";
@@ -235,6 +273,34 @@ async function actualizarPedido(env, id, cambios) {
     await guardarPedido(env, p);
   }
   return { ok: true, pedido: p, ...(whatsapp ? { whatsapp } : {}) };
+}
+
+// Corrige cliente, productos y valores. En los pedidos de la página (ya cobrados en línea) solo se corrige el cliente.
+async function corregirDatos(env, p, d) {
+  const c = p.cliente || {};
+  const nuevo = { ...c };
+  for (const [k, max] of [["nombre", 80], ["ciudad", 80], ["departamento", 80], ["direccion", 150]]) if (d[k] !== undefined) nuevo[k] = limpio(d[k], max);
+  if (d.celular !== undefined) nuevo.celular = celularE164(d.celular);
+  if (!nuevo.nombre) return { ok: false, error: "Escribe el nombre del cliente." };
+  if (["direccion", "ciudad", "departamento"].some((k) => d[k] !== undefined && nuevo[k] !== (c[k] || ""))) nuevo.destino = [nuevo.direccion, nuevo.ciudad, nuevo.departamento].filter(Boolean).join(", ");
+  const antes = { ...p, cliente: c };
+  const valores = {};
+  if (p.tipo === "manual") {
+    if (d.productos !== undefined) {
+      valores.productos = String(d.productos || "").split(/\n|;/).map((x) => limpio(x, 200)).filter(Boolean).slice(0, 40);
+      if (!valores.productos.length) return { ok: false, error: "Escribe qué productos lleva." };
+    }
+    if (d.total !== undefined) {
+      const total = numero(d.total, 1e10), envio = d.envio === undefined ? Number((p.envio || {}).valor) || 0 : numero(d.envio, 1e9) || 0;
+      if (!total) return { ok: false, error: "Escribe el valor total del pedido." };
+      if (envio > total) return { ok: false, error: "El envío no puede ser mayor que el total." };
+      Object.assign(valores, { total, valorPedido: total, subtotal: total - envio, envio: { ...(p.envio || {}), valor: envio } });
+    }
+  }
+  // Si ya contaba como compra, se quita de la ficha con los datos viejos; actualizarPedido la vuelve a sumar con los nuevos
+  if (["por_despachar", "despachado", "entregado"].includes(p.etapa)) await descontarCliente(env, antes);
+  Object.assign(p, valores, { cliente: nuevo });
+  return { ok: true };
 }
 
 /* ---------------- Guía al cliente por WhatsApp ---------------- */
@@ -300,7 +366,7 @@ const fechaCorta = (iso) => { try { return new Intl.DateTimeFormat("es-CO", { ti
 // Pedidos que el dueño puede estar nombrando: los que no han terminado y los de los últimos 60 días
 async function candidatos(env) {
   const limite = Date.now() - 60 * 86400 * 1000;
-  return (await resumenes(env)).filter((p) => p.e !== "vencido" && (["por_despachar", "despachado", "por_pagar"].includes(p.e) || Date.parse(p.f) > limite)).slice(0, 120);
+  return (await resumenes(env)).filter((p) => !["vencido", "eliminado"].includes(p.e) && (["por_despachar", "despachado", "por_pagar"].includes(p.e) || Date.parse(p.f) > limite)).slice(0, 120);
 }
 
 async function voz(request, env, h) {

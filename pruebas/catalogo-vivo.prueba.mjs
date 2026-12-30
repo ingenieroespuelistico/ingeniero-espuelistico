@@ -245,4 +245,16 @@ await prueba("un producto nuevo no puede pisar a uno fijo", async () => {
   assert.equal(g.ok, true); assert.notEqual(g.id, "esparadrapo"); assert.match(g.id, /^esparadrapo-/);
 });
 
+await prueba("descripción con IA: usa los datos del producto, y sin nombre o sin clave avisa claro", async () => {
+  const antes = globalThis.fetch; let cuerpo = null;
+  globalThis.fetch = async (u, op) => { cuerpo = JSON.parse(op.body); return new Response(JSON.stringify({ content: [{ type: "tool_use", name: "ficha", input: { detalle: "Hecha en el taller", descripcion: "Espuela <b>roja</b> de prueba." } }] })); };
+  try {
+    const env = { CENTRAL: d1(), ANTHROPIC_API_KEY: "x" };
+    const r = await CV.describirProducto(env, { datos: { nombre: "Espuela roja", tipo: "espuela", medidas: "38, 40" }, notas: "muy dura" });
+    assert.equal(r.ok, true); assert.ok(!/[<>]/.test(r.descripcion)); assert.match(cuerpo.messages[0].content, /38, 40[\s\S]*|muy dura/);
+    assert.equal((await CV.describirProducto(env, { datos: {} })).ok, false);
+    assert.match((await CV.describirProducto({}, { datos: { nombre: "Espuela roja" } })).error, /clave de la IA/);
+  } finally { globalThis.fetch = antes; }
+});
+
 console.log(`\n${n} pruebas pasaron`);
