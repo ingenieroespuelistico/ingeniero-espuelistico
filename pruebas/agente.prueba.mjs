@@ -6,11 +6,12 @@ import { createHmac } from "node:crypto";
 globalThis.caches = { default: { match: async () => undefined, put: async () => {} } };
 const worker = await import("../servidor/index.js");
 const { ConversacionWA } = worker;
-const { ejecutar, paisPorNumero, agendaEnOrden, saludoSegunHora, quitarSaludo, niegaProducto, mensajeLargo, NO_SE, fechaCO } = await import("../servidor/agente.js");
+const { ejecutar, paisPorNumero, agendaEnOrden, saludoSegunHora, quitarSaludo, niegaProducto, mensajeLargo, NO_SE, fechaCO, numeroConIndicativo } = await import("../servidor/agente.js");
 
 /* ---------- simulaciones ---------- */
 let llamadas = [], guion = [], historial = [], nEnv = 0, enviaFalla = false, ocupadoGoogle = [];
 let stc = { n: 0, tx: new Map(), crear: null, alConsultar: null, clavesMalas: false, sinConfiguracion: false };
+let privadoFalla = false; // Facebook no deja mandar el mensaje privado
 let tgFalla = null, tgUpdates = []; // respuesta de error de Telegram a simular // transacciones simuladas de Sistecrédito
 const calendarioGoogle = new Map(); let nCal = 0; // citas simuladas: id → { start, end, summary }
 const J = (d, s = 200) => new Response(JSON.stringify(d), { status: s, headers: { "content-type": "application/json" } });
@@ -22,6 +23,7 @@ globalThis.fetch = async (url, op = {}) => {
   if (url.startsWith("https://fcm.googleapis.com/")) return new Response(null, { status: url.includes("vencido") ? 410 : 201 });
   if (url.startsWith("https://zernio.com/api/v1/inbox/conversations/") && metodo === "GET") return J({ messages: [...historial].reverse(), pagination: { hasMore: false } });
   if (url.startsWith("https://zernio.com/api/v1/inbox/conversations/") && metodo === "POST") return J({ success: true, data: { messageId: "wamid.AG" + (++nEnv), conversationId: "conv1" } });
+  if (url.startsWith("https://zernio.com/api/v1/inbox/comments/") && metodo === "POST") return url.endsWith("/private-reply") && privadoFalla ? J({ error: "ventana cerrada" }, 400) : J({ success: true, data: {} });
   if (url.startsWith("https://api.anthropic.com/")) { const r = guion.shift(); if (typeof r === "function") return J(await r()); return r ? (r.estado ? J(r.cuerpo, r.estado) : J(r)) : J({ error: "sin guion" }, 500); }
   if (url.startsWith("https://api.telegram.org/")) {
     if (url.endsWith("/getMe")) return J({ ok: true, result: { username: "espuelas_avisos_bot" } });
@@ -1595,6 +1597,135 @@ await prueba("seguimiento: apagado por defecto; encendido, retoma una vez dentro
   await chat(env2).st.put("seguimiento", { ...seg });
   await webhook(env2, evento("message.received", { text: "ya le digo", sender: { phoneNumber: "+" + TEL } }));
   assert.equal(await chat(env2).st.get("seguimiento"), undefined);
+});
+
+/* ---------- Facebook: Messenger y comentarios ---------- */
+const PSID = "5730011122334455".slice(0, 15); // solo números y empieza por 57: parece un celular, pero no lo es
+const messenger = (m = {}) => { const e = evento("message.received", { platform: "facebook", sender: { id: PSID, name: "Pedro Gallero" }, ...m }); e.conversation.participantId = PSID; return e; };
+let nCom = 0;
+const comentario = (c = {}, extra = {}) => { const id = "com" + (++nCom); return { id: "evc" + nCom, event: "comment.received", timestamp: new Date().toISOString(),
+  comment: { id, postId: "post1", platformPostId: "p_1", platform: "facebook", text: "Precio por favor", author: { id: "autor" + nCom, name: "José Pérez", isOwnAccount: false }, createdAt: new Date().toISOString(), isReply: false, parentCommentId: null, ...c },
+  post: { id: "post1", platformPostId: "p_1", content: "Espuelas", imageUrl: null, permalink: "https://facebook.com/x/1" }, account: { id: "fb1", accountId: "fb1", platform: "facebook", username: "Ingeniero Espuelístico" }, ...extra }; };
+const fichaCom = (x) => ({ stop_reason: "end_turn", content: [{ type: "text", text: JSON.stringify({ tipo: "interes", motivo: "pide precio", respuesta_publica: "Claro que sí mi amigo, con mucho gusto.", mensaje_privado: "¿Qué medida busca y de qué ciudad escribe?", ...x }) }] });
+const comentados = () => llamadas.filter((l) => l.url.includes("/inbox/comments/")).map((l) => ({ url: l.url, ...JSON.parse(l.cuerpo) }));
+const sonar = (env) => env.CONVERSACIONES_WA._inst.get("__comentarios__").obj.alarm();
+const doCom = (env) => env.CONVERSACIONES_WA._inst.get("__comentarios__");
+
+await prueba("Facebook apagado por defecto: ni Messenger ni comentarios hacen nada", async () => {
+  const env = nuevoEnv();
+  assert.equal((await webhook(env, messenger({ text: "hola" }))).status, 200);
+  assert.equal((await webhook(env, comentario())).status, 200);
+  await webhook(nuevoEnv({ AGENTE_MESSENGER: "si", AGENTE_COMENTARIOS: "si", AGENTE_ACTIVO: "no" }), comentario());
+  const ig = nuevoEnv({ AGENTE_MESSENGER: "si", AGENTE_COMENTARIOS: "si" });
+  await webhook(ig, messenger({ platform: "instagram", text: "hola" })); await webhook(ig, comentario({ platform: "instagram" }));
+  assert.equal(env.CONVERSACIONES_WA._inst.size + ig.CONVERSACIONES_WA._inst.size, 0);
+  assert.equal(llamadas.length, 0);
+});
+
+await prueba("Messenger: el id de Facebook no se toma como teléfono; sin asteriscos; tarjeta con canal", async () => {
+  const env = nuevoEnv({ AGENTE_MESSENGER: "si" });
+  guion = [responder({ mensaje: "Buenos días mi amigo, le habla Talía, la asistente virtual (IA) de mi jefe Alexander.\n\n- *Negra reforzada*\n\n¿De qué ciudad y país me escribe?", ceder: true, motivo_cesion: "prueba" })];
+  await webhook(env, messenger({ text: "precio?" }));
+  await chat(env).obj.alarm();
+  assert.equal(envios().length, 1); assert.ok(!envios()[0].message.includes("*"), envios()[0].message);
+  const pedido = JSON.stringify(alModelo()[0]);
+  assert.match(pedido, /ESTE CHAT ES POR MESSENGER/); assert.match(pedido, /no se sabe: pregúntaselo antes de dar precios/); assert.ok(!pedido.includes(PSID));
+  assert.ok(alModelo()[0].tools.some((t) => t.name === "datos_cliente"));
+  assert.match(telegrams()[0], /cliente de Messenger/); assert.ok(!telegrams()[0].includes("wa.me") && !telegrams()[0].includes(PSID));
+  const { items } = await (await env.CONVERSACIONES_WA.get("__central__").fetch("https://agente/central/listar", { method: "POST", body: "{}" })).json();
+  assert.equal(items[0].canal, "messenger"); assert.equal(items[0].tel, "");
+});
+
+await prueba("Messenger: guarda el país y el número que da el cliente y cotiza en su moneda", async () => {
+  const env = nuevoEnv({ AGENTE_MESSENGER: "si" });
+  guion = [usoHerramienta("t1", "datos_cliente", { pais: "CR", telefono: "8888 7777" }), usoHerramienta("t2", "cotizar_productos", { lineas: [{ producto: "x", cantidad: 1 }] }), responder({ mensaje: "Con gusto, le habla Talía (IA)." })];
+  await webhook(env, messenger({ text: "soy de costa rica, 8888 7777" }));
+  await chat(env).obj.alarm();
+  assert.deepEqual(await chat(env).st.get("datosCliente"), { pais: "CR", tel: "50688887777" });
+  assert.equal((await chat(env).st.get("perfil")).telefono, "50688887777");
+  const dir = env.CONVERSACIONES_WA._inst.get("__central__");
+  assert.ok(!dir || ![...dir.st._m.keys()].some((k) => k.startsWith("dir:")), "un número escrito a mano no entra al directorio de WhatsApp");
+  assert.equal(numeroConIndicativo("300 111 2233", ""), "573001112233"); assert.equal(numeroConIndicativo("829 555 1234", "DO"), "18295551234");
+  assert.equal(numeroConIndicativo("88887777", ""), ""); assert.equal(numeroConIndicativo("+506 8888 7777", ""), "50688887777");
+  assert.ok(!(await ejecutar("datos_cliente", { pais: "CR" }, env, {})).ok, "en WhatsApp no aplica");
+});
+
+await prueba("Messenger en prueba: solo responde a la persona indicada", async () => {
+  const env = nuevoEnv({ AGENTE_MESSENGER: "prueba", AGENTE_PRUEBA_FACEBOOK: "maría lópez" });
+  await webhook(env, messenger({ text: "hola" })); assert.equal(chat(env).st._a.alarma, null);
+  await webhook(env, messenger({ text: "hola", sender: { id: "9", name: "Maria  Lopez" } })); assert.ok(chat(env).st._a.alarma > Date.now(), "sin importar tildes ni mayúsculas");
+});
+
+await prueba("Messenger: el privado de un comentario no cuenta como Alexander; si él escribe, calla", async () => {
+  const env = nuevoEnv({ AGENTE_MESSENGER: "si" });
+  const sale = (m) => evento("message.sent", { platform: "facebook", text: "Hola", ...m });
+  await webhook(env, sale({ sentVia: "api" })); assert.equal(await chat(env).st.get("humanoHasta"), undefined);
+  await webhook(env, sale({ sentVia: null })); assert.ok((await chat(env).st.get("humanoHasta")) > Date.now());
+});
+
+await prueba("comentarios en borrador: no publica nada hasta que Alexander toca Publicar, y solo una vez", async () => {
+  const env = nuevoEnv({ AGENTE_COMENTARIOS: "borrador" });
+  guion = [fichaCom()];
+  const c = comentario({ text: "Precio <b>por favor" });
+  await webhook(env, c); await webhook(env, { ...c, id: "otro" }); // aviso repetido
+  await sonar(env);
+  assert.equal(alModelo().length, 1); assert.equal(alModelo()[0].tool_choice, undefined); assert.equal(comentados().length, 0);
+  const tg = telegrams()[0]; assert.match(tg, /propuesta, sin publicar/); assert.match(tg, /&lt;b&gt;por favor/);
+  const enlace = tg.match(/href="([^"]*aprobar[^"]*)"/)[1].replace(/&amp;/g, "&"), u = new URL(enlace);
+  const html = await (await worker.default.fetch(new Request(enlace), env, ctx)).text();
+  assert.match(html, /Publicar<\/button>/); assert.match(html, /&lt;b&gt;por favor/); assert.equal(comentados().length, 0, "abrir el enlace no publica");
+  assert.equal((await worker.default.fetch(new Request(enlace.replace(/k=\w+/, "k=mala")), env, ctx)).status, 404);
+  const enviar = () => worker.default.fetch(new Request(u.origin + u.pathname, { method: "POST", body: new URLSearchParams({ id: u.searchParams.get("id"), k: u.searchParams.get("k"), publica: "Texto corregido", privado: "Privado corregido", accion: "publicar" }) }), env, ctx);
+  const a = await enviar(), b = await enviar(); // dos toques
+  assert.deepEqual([a.status, b.status].sort(), [200, 409]);
+  const p = comentados(); assert.equal(p.length, 2);
+  assert.ok(p[0].url.endsWith(`/post1/${c.comment.id}/private-reply`)); assert.equal(p[0].message, "Privado corregido");
+  assert.equal(p[1].commentId, c.comment.id); assert.equal(p[1].accountId, "fb1"); assert.match(p[1].message, /^Texto corregido\nLe escribí por mensaje privado/);
+});
+
+await prueba("comentarios encendidos: público sin precios, privado con (IA) y WhatsApp; un privado por persona", async () => {
+  const env = nuevoEnv({ AGENTE_COMENTARIOS: "si" });
+  guion = [fichaCom({ respuesta_publica: "Valen $25.000 el par", mensaje_privado: "Le salen a 25 mil pesos" }), fichaCom(), fichaCom({ tipo: "elogio", respuesta_publica: "¡Muchas gracias!", mensaje_privado: "x" })];
+  const autor = { id: "a1", name: "José Pérez" };
+  await webhook(env, comentario({ author: autor })); await sonar(env);
+  let p = comentados();
+  assert.ok(!/25/.test(p[0].message.split("Si prefiere")[0]) && !/25/.test(p[1].message), "nunca salen precios");
+  assert.match(p[0].message, /^Hola José, le habla Talía, la asistente virtual \(IA\)/); assert.match(p[0].message, /\+57 301 958 0737/); assert.match(p[1].message, /asistente IA/);
+  await webhook(env, comentario({ author: autor })); await sonar(env);
+  p = comentados(); assert.equal(p.length, 3, "al mismo cliente no se le manda otro privado"); assert.ok(!/privado/.test(p[2].message));
+  await webhook(env, comentario({ text: "Excelente trabajo" })); await sonar(env);
+  p = comentados(); assert.equal(p.length, 4); assert.match(p[3].message, /Muchas gracias/);
+});
+
+await prueba("comentarios: si el privado falla, en público da el WhatsApp y avisa a Alexander", async () => {
+  const env = nuevoEnv({ AGENTE_COMENTARIOS: "si" }); privadoFalla = true;
+  guion = [fichaCom()]; await webhook(env, comentario()); await sonar(env); privadoFalla = false;
+  assert.match(comentados()[1].message, /Escríbanos por WhatsApp al \+57 301 958 0737/); assert.match(telegrams()[0], /a medias/);
+});
+
+await prueba("comentarios: queja y polémica no se responden, se avisan; propios, viejos, emojis y pruebas se ignoran", async () => {
+  const env = nuevoEnv({ AGENTE_COMENTARIOS: "si" });
+  guion = [fichaCom({ tipo: "polemica" }), fichaCom({ tipo: "spam" })];
+  await webhook(env, comentario({ text: "eso es maltrato" })); await webhook(env, comentario({ text: "gane dinero" })); await sonar(env);
+  assert.equal(comentados().length, 0); assert.equal(telegrams().length, 1); assert.match(telegrams()[0], /polemica/);
+  await webhook(env, comentario({ author: { id: "fb1", name: "Página", isOwnAccount: true } }));
+  await webhook(env, comentario({ author: { id: "zz", name: "Ingeniero Espuelístico" } }));
+  await webhook(env, comentario({ createdAt: new Date(Date.now() - 8 * 86400e3).toISOString() }));
+  await webhook(env, comentario({ text: "🔥🔥👏" })); await webhook(env, comentario({}, { test: true }));
+  assert.equal((await doCom(env).st.get("com:cola")).length, 0);
+  const c = comentario(); await webhook(env, c);
+  await webhook(env, comentario({ isReply: true, parentCommentId: c.comment.id, author: { id: "fb1", isOwnAccount: true } }));
+  assert.equal((await doCom(env).st.get("com:cola")).length, 0, "si Alexander ya respondió, no se responde encima");
+});
+
+await prueba("comentarios: freno por persona y falla del modelo avisada, sin publicar", async () => {
+  const env = nuevoEnv({ AGENTE_COMENTARIOS: "si" });
+  guion = [fichaCom(), fichaCom(), fichaCom(), fichaCom()];
+  for (let i = 0; i < 4; i++) await webhook(env, comentario({ author: { id: "a9", name: "Bot" } }));
+  await sonar(env); assert.equal(alModelo().length, 3);
+  const antes = comentados().length; guion = [{ estado: 500, cuerpo: { error: "caído" } }];
+  await webhook(env, comentario()); await sonar(env);
+  assert.equal(comentados().length, antes); assert.match(telegrams().pop(), /sin responder/);
 });
 
 /* ---------- App organizada: pedidos desde el chat, bandeja que se limpia sola y papelera ---------- */

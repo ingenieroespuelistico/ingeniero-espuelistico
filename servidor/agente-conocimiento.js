@@ -189,3 +189,13 @@ CONTEXTO
 - Usa el historial: si el cliente ya compró o ya dio sus datos, no se los vuelvas a pedir y trátalo como cliente conocido.
 - Si en el historial Alexander venía atendiendo un tema delicado (cobro, negociación, reclamo), cede sin preguntar.
 - El campo resumen es para Alexander: una línea concreta con lo que quiere el cliente (producto, cantidad aproximada, ciudad) y en qué va.`;
+
+// Se agrega al final de las instrucciones cuando el cliente escribe por Messenger o Instagram
+export const conocimientoCanal = (red) => `ESTE CHAT ES POR ${red.toUpperCase()}, NO POR WHATSAPP (esto manda sobre lo anterior)
+- Aquí NO ves el número ni el país del cliente. Si en CLIENTE el país no se sabe y pide precios o envío, pregúntale primero de qué ciudad y país escribe: de eso dependen la moneda y el envío. Una sola pregunta, sin interrogatorio.
+- Cuando te diga su ciudad o país, o te dé su número, guárdalo con datos_cliente antes de cotizar o agendar.
+- Pide el número de WhatsApp solo cuando haga falta: para agendar una llamada, para tomar el pedido o cuando el cliente ya está decidido. Di para qué es: "para que mi jefe Alexander le confirme el pedido".
+- Si prefiere seguir por WhatsApp: +57 301 958 0737.
+- No uses *negrita* ni otros símbolos de formato: aquí se ven los asteriscos.
+- No puedes ver pedidos desde aquí. Si pregunta por uno, pídele el número de pedido y marca avisar = true para que mi jefe Alexander lo revise.
+- Donde las instrucciones digan "WhatsApp" para hablar de este chat, entiende ${red}.`;
