@@ -1,6 +1,7 @@
 // Pruebas del catálogo en vivo (existencias y CRM en D1), sin internet: D1 se simula con SQLite de Node.
 // Uso: node pruebas/catalogo-vivo.prueba.mjs   (desde la raíz del repo, después de generar el catálogo)
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { Tienda } from "../servidor/catalogo.generado.js";
 import { FOTOS } from "../servidor/fotos.generado.js";
@@ -224,11 +225,11 @@ await prueba("producto nuevo: borrador → fotos en R2 → publicar → la tiend
   assert.equal(win.CATALOGO.length, 1); assert.equal(win.CATALOGO[0].id, g.id); assert.equal(win.CATALOGO[0].variantes[1].precio, 45000);
   assert.deepEqual(win.FOTOS_VIVAS[g.id], [f1.url, f2.url]);
   // ordenar y borrar fotos
-  const ids = env.CENTRAL._db.prepare("SELECT id FROM fotos ORDER BY id").all().map((x) => x.id);
-  await CV.ordenarFotos(env, g.id, [ids[1], ids[0]]);
+  await CV.ordenarFotos(env, g.id, [f2.url, f1.url]);
   assert.deepEqual((await CV.fichaProducto(env, g.id)).fotos.map((u) => u.replace(/^https:\/\/[^/]+/, "")), [f2.url, f1.url]);
-  await CV.borrarFoto(env, ids[1]);
+  await CV.borrarFoto(env, g.id, f2.url);
   assert.equal(env.FOTOS_R2._m.size, 1);
+  assert.match((await CV.borrarFoto(env, g.id, f1.url)).error, /no puede quedar sin fotos/);
   // editar: no cambia el id ni el estado
   const e2 = await CV.guardarNuevo(env, { id: g.id, datos: { ...fichaVariantes, nombre: "Vitaminas premium" } });
   assert.equal(e2.id, g.id); assert.equal(e2.estado, "publicado");
@@ -255,6 +256,69 @@ await prueba("descripción con IA: usa los datos del producto, y sin nombre o si
     assert.equal((await CV.describirProducto(env, { datos: {} })).ok, false);
     assert.match((await CV.describirProducto({}, { datos: { nombre: "Espuela roja" } })).error, /clave de la IA/);
   } finally { globalThis.fetch = antes; }
+});
+
+await prueba("producto de siempre: se cambian textos, medidas y precios desde la app, y se puede volver a lo original", async () => {
+  const env = { CENTRAL: d1() }, T = Tienda, id = "acrilica", antes = T.PRODUCTOS.find((p) => p.id === id);
+  const g = await CV.guardarNuevo(env, { id, datos: { ...antes, nombre: "Espuela amarilla nueva", medidas: "38, 40", precios: { ...antes.precios, minorista: 4500 } } });
+  assert.equal(g.ok, true); assert.equal(g.fijo, true);
+  const p = T.PRODUCTOS.find((x) => x.id === id);
+  assert.equal(T.PRODUCTOS[0].id, id, "conserva su puesto"); assert.equal(p.nombre, "Espuela amarilla nueva"); assert.deepEqual(p.medidas, [38, 40]);
+  // el servidor cobra con el precio nuevo, y una medida quitada ya no se vende
+  assert.equal(T.Calculo.subtotal([{ producto: id, medida: 40, presentacion: "bolsa", cantidad: 12 }]), 54000);
+  assert.equal(T.Calculo.lineaValida({ producto: id, medida: 35, presentacion: "bolsa", cantidad: 12 }), false);
+  assert.equal(p.slug, "espuela-acrilica-amarilla", "su dirección en Google no cambia");
+  // la tienda: el script cambia la ficha y precios.js no la pisa
+  const win = { CATALOGO: [JSON.parse(JSON.stringify(antes))] };
+  new Function("window", await (await CV.scriptTienda(env)).text())(win);
+  new Function("window", readFileSync(new URL("../sitio/js/precios.js", import.meta.url), "utf8"))(win);
+  assert.equal(win.CATALOGO.length, 1); assert.equal(win.CATALOGO[0].precios.minorista, 4500); assert.equal(win.CATALOGO[0].nombre, "Espuela amarilla nueva");
+  // un precio malo no se guarda; no se puede cambiar el tipo
+  assert.equal((await CV.guardarNuevo(env, { id, datos: { ...antes, precios: { ...antes.precios, minorista: 4 } } })).ok, false);
+  assert.equal((await CV.restaurarOriginal(env, id)).ok, true);
+  assert.deepEqual(T.PRODUCTOS.find((x) => x.id === id), antes);
+});
+
+await prueba("patapioja y variantes de siempre también se editan sin perder sus códigos", async () => {
+  const env = { CENTRAL: d1() }, de = (id) => Tienda.PRODUCTOS.find((p) => p.id === id);
+  const pat = de("patapioja"), esp = de("esparadrapo");
+  assert.equal((await CV.guardarNuevo(env, { id: "patapioja", datos: { ...pat, colores: [...pat.colores, { nombre: "Azul" }], tramos: [{ desde: 12, precio: 1600 }, { desde: 72, precio: 1400 }] } })).ok, true);
+  assert.equal(Tienda.Calculo.subtotal([{ producto: "patapioja", color: "azul", cantidad: 12 }]), 19200);
+  assert.match((await CV.guardarNuevo(env, { id: "patapioja", datos: { ...pat, tramos: [{ desde: 12, precio: 1000 }, { desde: 72, precio: 1400 }] } })).error, /debe bajar/);
+  assert.equal((await CV.guardarNuevo(env, { id: "esparadrapo", datos: esp })).ok, true);
+  assert.deepEqual(de("esparadrapo").variantes, esp.variantes); assert.equal(de("esparadrapo").etiquetaVariante, "Ancho");
+  await CV.restaurarOriginal(env, "patapioja"); await CV.restaurarOriginal(env, "esparadrapo");
+  assert.deepEqual(de("patapioja"), pat);
+});
+
+await prueba("fotos de un producto de siempre: se ven todas, se agregan sin perder las otras, se cambian, ordenan y borran", async () => {
+  const env = { CENTRAL: d1(), FOTOS_R2: r2() }, id = "acrilica", total = FOTOS[id].length;
+  const h = { json: (d) => d, error: (m) => ({ ok: false, error: m }), leerJSON: async (r) => r._cuerpo };
+  const ver = async () => (await CV.atenderCatalogoAdmin({ method: "GET", url: `https://x/?id=${id}` }, "catalogo/nuevo", env, h));
+  let r = await ver();
+  assert.equal(r.fotos.length, total); assert.equal(r.producto.fijo, true); assert.equal(r.producto.datos.precios.minorista, 4000);
+  const urls = r.fotos.map((f) => f.url);
+  const f = await CV.subirFoto(env, id, "image/webp", new Uint8Array([1]));
+  r = await ver(); assert.deepEqual(r.fotos.map((x) => x.url), [...urls, f.url]);
+  const c = await CV.subirFoto(env, id, "image/webp", new Uint8Array([2]), urls[0]);
+  assert.equal((await ver()).fotos[0].url, c.url, "la nueva queda en el puesto de la vieja");
+  await CV.borrarFoto(env, id, urls[1]);
+  await CV.ordenarFotos(env, id, [f.url, c.url, ...urls.slice(2)]);
+  r = await ver(); assert.deepEqual(r.fotos.map((x) => x.url), [f.url, c.url, ...urls.slice(2)]); assert.equal(r.faltanOriginales, 2);
+  assert.ok((await CV.fichaProducto(env, id)).fotos.every((u) => u.startsWith("https://")), "Talía necesita direcciones completas");
+  await CV.traerFotosOriginales(env, id); assert.equal((await ver()).fotos.length, total + 2);
+});
+
+await prueba("las páginas para Google y el catálogo de Meta muestran lo cambiado; sin cambios se usan los archivos", async () => {
+  CV.conectarCatalogo({ Tienda, FOTOS });
+  const { paginaViva } = await import("../servidor/paginas-vivas.js");
+  const env = { CENTRAL: d1(), FOTOS_R2: r2() }, a = Tienda.PRODUCTOS.find((p) => p.id === "acrilica");
+  assert.equal(await paginaViva(env, "/productos/espuela-acrilica-amarilla"), null);
+  assert.equal(await paginaViva({}, "/productos/espuela-acrilica-amarilla"), null);
+  await CV.guardarNuevo(env, { id: "acrilica", datos: { ...a, precios: { ...a.precios, minorista: 4700 } } });
+  for (const r of ["/productos/espuela-acrilica-amarilla", "/catalogo", "/espuelas-por-mayor", "/guias/espuela-con-casquillo-o-enteriza", "/catalogo-meta.csv"]) assert.match(await (await paginaViva(env, r)).text(), /4\.?700/, r);
+  assert.equal(await paginaViva(env, "/productos/no-existe"), null); assert.equal(await paginaViva(env, "/"), null);
+  await CV.restaurarOriginal(env, "acrilica");
 });
 
 console.log(`\n${n} pruebas pasaron`);

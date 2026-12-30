@@ -1679,4 +1679,30 @@ await prueba("papelera: eliminar descuenta la compra del cliente, restaurar la d
   await pap("eliminar"); await pap("definitivo"); assert.equal((await pedidosDe(env)).length, 0);
 });
 
+await prueba("dinero en la app: pedido con productos de la lista, desglose, correcciones, deuda y pago", async () => {
+  const { DatabaseSync } = await import("node:sqlite"); const db = new DatabaseSync(":memory:");
+  const st = (q, a = []) => ({ bind: (...x) => st(q, x), first: async () => db.prepare(q).get(...a) ?? null, run: async () => ({ meta: { changes: db.prepare(q).run(...a).changes } }),
+    all: async () => ({ results: /^\s*SELECT/i.test(q) ? db.prepare(q).all(...a) : (db.prepare(q).run(...a), []) }) });
+  const env = nuevoEnv({ ADMIN_CLAVE: "clave-larga", CENTRAL: { prepare: (q) => st(q), batch: async (l) => { const o = []; for (const x of l) o.push(await x.all()); return o; } } });
+  const sinSesion = await worker.default.fetch(new Request("https://ingenieroespuelistico.com/api/admin/dinero/reporte"), env, ctx); assert.equal(sinSesion.status, 401);
+  assert.equal((await app(env, "inicio")).deuda, null);
+  const trabajos = Object.fromEntries((await app(env, "dinero/costos")).trabajos.map((t) => [t.id, { persona: t.persona, valor: 100 }]));
+  const guardado = await app(env, "dinero/costos", { personas: [{ id: "espuelas", nombre: "A" }, { id: "forrado", nombre: "B" }, { id: "empacar", nombre: "C" }, { id: "empaques", nombre: "D" }], productos: { acrilica: { persona: "espuelas", valor: 1000 } }, trabajos, hormiga: [{ nombre: "Cinta", valor: 50, por: "pedido" }] });
+  assert.equal(guardado.ok, true, JSON.stringify(guardado));
+  const n = await app(env, "nuevo", { cliente: { nombre: "Cliente", celular: "3001112233", ciudad: "Ibagué" }, lineas: [{ producto: "acrilica", medida: 40, presentacion: "caja", cantidad: 10 }], productos: "", total: "60000", envio: "10000", etapa: "por_despachar", medio: "Nequi" });
+  assert.equal(n.ok, true, JSON.stringify(n));
+  const id = (n.pedido || n).id || n.numero, ver = async () => app(env, "pedido?id=" + id);
+  let d = await ver(); // 10 × (espuela 1000 + forrado 100 + caja 100 + empacar 100) + cinta 50
+  assert.equal(d.pedido.costo, 13050); assert.equal(d.deudas.reduce((t, x) => t + x.debe, 0), 13000); assert.equal((await app(env, "inicio")).deuda, 13000);
+  await app(env, "pedido", { id, cambios: { datos: { lineas: [{ producto: "acrilica", medida: 40, presentacion: "granel", cantidad: 20 }], productos: "" } } });
+  d = await ver(); assert.equal(d.pedido.costo, 20050, "a granel no lleva forro, caja ni empaque"); assert.equal((await app(env, "inicio")).deuda, 20000);
+  await app(env, "pedido", { id, cambios: { desglose: [{ persona: "espuelas", concepto: "Espuela acrílica", cantidad: "20", total: "18000" }] } });
+  d = await ver(); assert.equal(d.pedido.costo, 18000);
+  await app(env, "pedido", { id, cambios: { recalcular: true } }); assert.equal((await ver()).pedido.costo, 20050);
+  const pago = await app(env, "dinero/pagar", { persona: "espuelas", valor: 20000, medio: "Efectivo" }); assert.equal(pago.ok, true, JSON.stringify(pago)); assert.equal((await app(env, "inicio")).deuda, 0);
+  await app(env, "dinero/compra", { descripcion: "Publicidad", valor: "5000", clase: "gasto", pagada: true });
+  const hoy = new Date(Date.now() - 5 * 3600e3).toISOString().slice(0, 10), r = await app(env, `dinero/reporte?desde=${hoy}&hasta=${hoy}`);
+  assert.deepEqual([r.total.vendido, r.total.costo, r.total.gastos, r.total.ganancia], [50000, 20050, 5000, 24950]);
+});
+
 console.log(`\n${pasaron} pruebas pasaron`);

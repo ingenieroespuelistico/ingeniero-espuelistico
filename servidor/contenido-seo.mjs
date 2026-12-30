@@ -9,6 +9,8 @@ export function paginasSEO(T, h) {
   const prod = (id) => T.PRODUCTOS.find((p) => p.id === id);
   const enlace = (id, texto) => { const p = prod(id); return p && !p.sinPrecio ? `<a href="${urlProducto(p)}">${esc(texto || p.nombre)}</a>` : esc(texto || id); };
   const miles = (n) => Number(n).toLocaleString("es-CO");
+  // Alexander puede cambiar precios desde la app: el texto no puede asegurar que cuestan igual si ya no es cierto
+  const mismoPrecio = JSON.stringify(prod("acrilica").precios) === JSON.stringify(prod("negra-casquillo").precios);
   const espuelas = T.PRODUCTOS.filter((p) => p.tipo === "espuela" && !p.sinPrecio);
   const niveles = T.NIVELES;
   const rango = (i) => (niveles[i + 1] ? `${miles(niveles[i].desde)} a ${miles(niveles[i + 1].desde - 1)} pares` : `${miles(niveles[i].desde)} pares o más`);
@@ -231,7 +233,7 @@ export function paginasSEO(T, h) {
       <li>${enlace("acrilica")}: acrílico amarillo translúcido. ${esc(ac.medidas.length)} medidas: ${ac.medidas.join(", ")} líneas.</li>
       <li>${enlace("negra-casquillo")}: material reforzado negro, con el mismo casquillo. ${nc.medidas.join(", ")} líneas.</li>
     </ul>
-    <p>Las dos cuestan lo mismo y entran en la misma tabla de precios por cantidad.</p>
+    <p>${mismoPrecio ? "Las dos cuestan lo mismo y entran" : "Las dos entran"} en la misma tabla de precios por cantidad.</p>
   </section>
 
   <section class="pp-seccion"><h2>Espuelas enterizas</h2>
@@ -246,14 +248,14 @@ export function paginasSEO(T, h) {
     <ul>
       <li>Si prefieres el casquillo de metal, elige ${enlace("acrilica", "acrílica")} o ${enlace("negra-casquillo", "negra reforzada")}: hay más medidas para escoger (de ${ac.medidas[0]} a ${ac.medidas[ac.medidas.length - 1]} líneas).</li>
       <li>Si buscas una espuela más liviana y económica, elige una enteriza, teniendo en cuenta que viene en menos medidas.</li>
-      <li>Entre acrílica y negra reforzada, la diferencia es el material y el color de la espiga; el precio y el casquillo son iguales.</li>
+      <li>Entre acrílica y negra reforzada, la diferencia es el material y el color de la espiga; ${mismoPrecio ? "el precio y el casquillo son iguales" : "el casquillo es igual"}.</li>
     </ul>
     <p>Todas se venden en bolsa, en caja o a granel, y se suman para el precio por mayor (<a href="/espuelas-por-mayor">ver precios por mayor</a>).</p>
   </section>`,
       preguntas: [
         { pregunta: "¿Qué es una espuela enteriza?", respuesta: "Es una espuela de una sola pieza: el casquillo y la espiga están moldeados juntos en material sintético, sin casquillo metálico." },
         { pregunta: "¿Cuánto pesa una espuela con casquillo metálico?", respuesta: `El par pesa unos ${String(ac.pesoPar).replace(".", ",")} g; el par de enterizas, unos ${String(be.pesoPar).replace(".", ",")} g.` },
-        { pregunta: "¿La acrílica y la negra reforzada cuestan lo mismo?", respuesta: `Sí: ${pesos(ac.precios.minorista)} el par al detal y bajan igual con la cantidad.` },
+        { pregunta: "¿La acrílica y la negra reforzada cuestan lo mismo?", respuesta: mismoPrecio ? `Sí: ${pesos(ac.precios.minorista)} el par al detal y bajan igual con la cantidad.` : `No: al detal, la acrílica cuesta ${pesos(ac.precios.minorista)} el par y la negra reforzada ${pesos(nc.precios.minorista)}. Las dos bajan con la cantidad.` },
       ],
     },
 

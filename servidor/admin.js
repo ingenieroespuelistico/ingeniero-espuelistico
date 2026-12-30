@@ -4,6 +4,7 @@
 
 import { atenderCatalogoAdmin } from "./catalogo-vivo.js";
 import { ETAPAS, leerPedido, leerCliente, guardarPedido, registrarCliente, descontarCliente, eliminarPedido, restaurarPedido, borrarDelTodo, dinero } from "./pedidos.js";
+import { atenderDinero, pendientes, deudasDe, lineasValidas, resumenLineas, textoRegalo, registrarCompra } from "./dinero.js";
 import { crearPedidoDeChat } from "./pedido-chat.js";
 import { listarPQR, leerPQR, actualizarPQR, TIPOS_PQR, ESTADOS_PQR } from "./pqr.js";
 import { central, enviarDesdeApp, liberarChat, nombreAgente } from "./agente.js";
@@ -54,7 +55,13 @@ async function listar(env, prefijo, maximo = 5000) {
   } while (cursor && lista.length < maximo);
   return lista;
 }
-const resumenes = async (env) => (await listar(env, "pedido:")).map((k) => ({ id: k.name.slice(7), ...(k.metadata || {}) })).sort((a, b) => String(b.f).localeCompare(String(a.f)));
+async function resumenes(env, cuentas) {
+  const lista = (await listar(env, "pedido:")).map((k) => ({ id: k.name.slice(7), ...(k.metadata || {}) })).sort((a, b) => String(b.f).localeCompare(String(a.f)));
+  // Con el desglose de costos, "proveedores pagados" sale de las cuentas: no hay que marcarlo pedido por pedido
+  const c = cuentas === undefined ? await pendientes(env).catch(() => null) : cuentas;
+  if (c) for (const p of lista) if (p.ds === 1) p.pv = c.pedidos.has(p.id) ? 0 : 1;
+  return lista;
+}
 
 /* ---------------- Entrada ---------------- */
 export async function atenderAdmin(request, url, env, h) {
@@ -69,11 +76,13 @@ export async function atenderAdmin(request, url, env, h) {
   if (get && ruta === "inicio") {
     const pqrs = await listarPQR(env);
     const bandeja = ((await central(env, "listar")) || {}).items || [];
-    return h.json({ ok: true, etapas: ETAPAS, pedidos: await resumenes(env), hoy: ahoraISO(), pqrAbiertas: pqrs.filter((q) => q.e === "recibida" || q.e === "en_tramite").length,
+    const cuentas = await pendientes(env).catch((e) => { console.error("cuentas", e && e.message); return null; });
+    return h.json({ ok: true, etapas: ETAPAS, pedidos: await resumenes(env, cuentas), deuda: cuentas ? cuentas.total : null, hoy: ahoraISO(), pqrAbiertas: pqrs.filter((q) => q.e === "recibida" || q.e === "en_tramite").length,
       bandeja, asistente: nombreAgente(env) });
   }
   // Existencias, estado de productos y contactos (catálogo en vivo, base D1)
   if (ruta.startsWith("catalogo/")) return atenderCatalogoAdmin(request, ruta, env, h);
+  if (ruta.startsWith("dinero/")) return atenderDinero(request, url, ruta, env, h);
   if (post && ruta === "conectar-telegram") { const r = await h.conectarTelegram(env); return r.ok ? h.json(r) : h.error(r.error); }
   if (get && ruta === "conexiones") return h.json({ ok: true, conexiones: await h.diagnostico(env) });
   // Notificaciones al celular (Web Push)
@@ -104,7 +113,7 @@ export async function atenderAdmin(request, url, env, h) {
     const p = await leerPedido(env, limpio(url.searchParams.get("id"), 30));
     if (!p) return h.error("No encontramos ese pedido", 404);
     const c = p.cliente && p.cliente.celular ? await leerCliente(env, p.cliente.celular) : null;
-    return h.json({ ok: true, pedido: p, cliente: c });
+    return h.json({ ok: true, pedido: p, cliente: c, deudas: await deudasDe(env, p.id).catch(() => []) });
   }
   if (get && ruta === "clientes") {
     const lista = (await listar(env, "cliente:")).map((k) => ({ celular: k.name.slice(8), ...(k.metadata || {}) })).sort((a, b) => String(b.u).localeCompare(String(a.u)));
@@ -248,8 +257,25 @@ async function actualizarPedido(env, id, cambios) {
   if (cambios.costo !== undefined) {
     const c = cambios.costo === null || cambios.costo === "" ? null : numero(cambios.costo, 1e10);
     if (cambios.costo !== null && cambios.costo !== "" && c === null) return { ok: false, error: "Costo no válido" };
-    p.costo = c;
+    p.costo = c; p.costoManual = c != null;
+    // Al borrarlo vuelve al costo calculado
+    if (c == null) { if (p.desgloseManual) p.costo = p.desglose.reduce((s, f) => s + f.total, 0); else p.desglose = null; }
     notas.push(c == null ? "Costo borrado" : `Costo del pedido: ${dinero({}, c)}`);
+  }
+  // Costos del pedido corregidos a mano (cuánto y a quién), o vueltos a calcular con los costos de hoy
+  if (Array.isArray(cambios.desglose)) {
+    const filas = [];
+    for (const f of cambios.desglose.slice(0, 80)) {
+      const concepto = limpio(f && f.concepto, 80), total = numero(f && f.total, 1e9);
+      if (!concepto && !total) continue;
+      if (!concepto || total === null) return { ok: false, error: "Cada costo necesita su nombre y su valor." };
+      if (total) filas.push({ persona: limpio(f.persona, 30).replace(/[^a-z0-9-]/g, ""), concepto, cantidad: numero(f.cantidad, 1e6), unidad: null, total });
+    }
+    Object.assign(p, { desglose: filas, desgloseFalta: [], desgloseManual: true, costoManual: false, costo: filas.reduce((s, f) => s + f.total, 0) });
+    notas.push(`Costos corregidos a mano: ${dinero({}, p.costo)}`);
+  } else if (cambios.recalcular) {
+    Object.assign(p, { desglose: null, desgloseFalta: [], desgloseManual: false, costoManual: false, costo: null });
+    notas.push("Costos calculados de nuevo");
   }
   if (cambios.proveedoresPagados !== undefined) {
     p.proveedoresPagados = Boolean(cambios.proveedoresPagados);
@@ -286,7 +312,11 @@ async function corregirDatos(env, p, d) {
   const antes = { ...p, cliente: c };
   const valores = {};
   if (p.tipo === "manual") {
-    if (d.productos !== undefined) {
+    if (d.lineas !== undefined) {
+      const r = productosDe(d);
+      if (!r.productos.length) return { ok: false, error: "Elija qué productos lleva." };
+      Object.assign(valores, r, { desglose: null, desgloseManual: false });
+    } else if (d.productos !== undefined) {
       valores.productos = String(d.productos || "").split(/\n|;/).map((x) => limpio(x, 200)).filter(Boolean).slice(0, 40);
       if (!valores.productos.length) return { ok: false, error: "Escribe qué productos lleva." };
     }
@@ -321,6 +351,12 @@ async function avisarGuia(env, p) {
   return r.ok ? { enviado: true } : { enviado: false, motivo: "No se pudo enviar: " + (r.error || "error"), enlace };
 }
 
+// Productos elegidos de la lista (lineas) y, aparte, los que no están en el catálogo (texto, uno por renglón)
+function productosDe(b) {
+  const lineas = lineasValidas(b.lineas), otros = String(b.productos || "").split(/\n|;/).map((x) => limpio(x, 200)).filter(Boolean).slice(0, 40);
+  const r = lineas.length ? resumenLineas(lineas) : { productos: [], regalo: 0 };
+  return { lineas, otros, productos: [...r.productos, ...otros], regalo: b.regalo === false ? "" : textoRegalo(r.regalo) };
+}
 async function nuevoPedido(env, b, idPedido) {
   const c = b.cliente || {};
   const cliente = {
@@ -331,14 +367,14 @@ async function nuevoPedido(env, b, idPedido) {
   const total = numero(b.total, 1e10);
   if (total === null || (total <= 0 && !b.permitirSinValor)) return { ok: false, error: "Escribe el valor total del pedido." };
   const envio = numero(b.envio, 1e9) || 0;
-  const productos = String(b.productos || "").split(/\n|;/).map((x) => limpio(x, 200)).filter(Boolean).slice(0, 40);
+  const { productos, lineas, otros, regalo } = productosDe(b);
   if (!productos.length) return { ok: false, error: "Escribe qué productos lleva." };
   const etapa = ETAPAS_MANUALES.includes(b.etapa) ? b.etapa : "por_pagar";
   const ahora = ahoraISO();
   const p = {
     id: idPedido(), fecha: ahora, canal: limpio(b.canal, 20) || "whatsapp", etapa, tipo: "manual",
     total, valorPedido: total, subtotal: Math.max(0, total - envio), envio: { valor: envio, detalle: limpio(b.envioDetalle, 80) },
-    productos, cliente: { ...cliente, destino: [cliente.direccion, cliente.ciudad, cliente.departamento].filter(Boolean).join(", ") },
+    productos, lineas, otros, regalo, cliente: { ...cliente, destino: [cliente.direccion, cliente.ciudad, cliente.departamento].filter(Boolean).join(", ") },
     costo: b.costo === undefined || b.costo === "" ? null : numero(b.costo, 1e10),
     proveedoresPagados: Boolean(b.proveedoresPagados), pagos: [], notas: [],
     historial: [{ fecha: ahora, texto: `Pedido creado a mano en la app (${limpio(b.canal, 20) || "whatsapp"})` }],
@@ -409,7 +445,7 @@ const ESQUEMA = {
       items: {
         type: "object",
         properties: {
-          tipo: { type: "string", enum: ["cambiar_etapa", "registrar_costo", "proveedores_pagados", "registrar_pago", "nota", "nuevo_pedido"] },
+          tipo: { type: "string", enum: ["cambiar_etapa", "registrar_costo", "proveedores_pagados", "registrar_pago", "nota", "nuevo_pedido", "compra"] },
           pedido: { type: "string" }, etapa: { type: "string" }, guia: { type: "string" },
           costo: { type: "number" }, monto: { type: "number" }, medio: { type: "string" }, texto: { type: "string" },
           cliente: { type: "string" }, celular: { type: "string" }, ciudad: { type: "string" }, productos: { type: "string" }, total: { type: "number" },
@@ -440,8 +476,9 @@ REGLAS
 6. "Ese pedido costó X / me costó X / el costo fue X / gasté X en ese pedido" → registrar_costo con "costo".
 7. Montos en pesos colombianos como número entero: "80 mil" = 80000; "1 millón 200" o "un millón doscientos mil" = 1200000; "un palo" = 1000000; "50 lucas" = 50000; "4 mil 500" = 4500.
 8. Si dicta un pedido nuevo (dice "nuevo pedido" o el cliente no está en la lista y describe productos), usa nuevo_pedido con cliente, celular (si lo dice), ciudad, productos (texto tal cual) y total.
-9. Cualquier otro dato útil sobre un pedido (por ejemplo "dice que lo recoge el lunes") → tipo "nota" con "texto".
-10. Una frase puede tener varias acciones y puede hablar de varios pedidos. No inventes nada que no haya dicho.
+9. "Compré X por Y / gasté Y en X" sin nombrar un pedido (cinta, cajas, vinipel, publicidad, arriendo) → compra con "texto" (qué compró) y "monto". Es material para fabricar o empacar, salvo publicidad, arriendo, servicios o transporte: en esos casos pon "medio": "gasto".
+10. Cualquier otro dato útil sobre un pedido (por ejemplo "dice que lo recoge el lunes") → tipo "nota" con "texto".
+11. Una frase puede tener varias acciones y puede hablar de varios pedidos. No inventes nada que no haya dicho.
 Responde solo con el JSON.`;
 }
 
@@ -477,6 +514,12 @@ function validarAccion(a, porId, lista) {
     const accion = { tipo, cliente: limpio(a.cliente, 80), celular: limpio(a.celular, 20), ciudad: limpio(a.ciudad, 60), productos: limpio(a.productos, 500), total };
     if (!accion.cliente || !accion.productos) return { ok: false, duda: "Para crear un pedido nuevo necesito al menos el cliente y los productos." };
     accion.descripcion = `Nuevo pedido de ${accion.cliente}${accion.ciudad ? " (" + accion.ciudad + ")" : ""}: ${accion.productos}${total ? " · " + dinero({}, total) : " · sin valor (agrégalo después)"}`;
+    return { ok: true, accion };
+  }
+  if (tipo === "compra") {
+    const accion = { tipo, texto: limpio(a.texto, 120), monto: numero(a.monto, 1e9), clase: a.medio === "gasto" ? "gasto" : "material" };
+    if (!accion.texto || !accion.monto) return { ok: false, duda: "Para registrar una compra dígame qué compró y cuánto costó." };
+    accion.descripcion = `Compra: ${accion.texto} · ${dinero({}, accion.monto)} (${accion.clase === "gasto" ? "gasto del negocio" : "material"})`;
     return { ok: true, accion };
   }
   let id = limpio(a.pedido, 30).toUpperCase();
@@ -517,6 +560,7 @@ async function aplicarAccion(env, a, idPedido) {
     return nuevoPedido(env, { cliente: { nombre: a.cliente, celular: a.celular, ciudad: a.ciudad }, productos: a.productos, total: a.total || 0, permitirSinValor: true, canal: "voz", etapa: "por_pagar" }, idPedido)
       .then((r) => (r.ok ? { ok: true, pedido: r.pedido.id } : r));
   }
+  if (a.tipo === "compra") return registrarCompra(env, { descripcion: a.texto, valor: a.monto, clase: a.clase });
   const cambios = {
     cambiar_etapa: { etapa: a.etapa, ...(a.guia ? { guia: a.guia, avisarCliente: a.etapa === "despachado" } : {}) },
     registrar_costo: { costo: a.costo },
